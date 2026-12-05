@@ -131,6 +131,23 @@ if (($probDevs.Count -gt 0) -and (Test-Path 'C:\WinSheng\drivers')) {
     Write-Host "[DRV] All PnP devices already healthy (0 problem devices); skipped redundant pnputil reinstall."
 }
 
+# 4b. Hard-disable WCN7850 PCIe ASPM, D3Cold, Directed Power Transition, NDIS Idle Power Down,
+#     WoWLAN D3, and PCIe FLR Recovery (prevents Wi-Fi disconnects / hangs requiring reboot)
+Write-Ckpt "STEP5C_WCN7850_PM"
+$wcnPmScript = 'C:\WinSheng\FixWcn7850PciePm.ps1'
+if (Test-Path $wcnPmScript) {
+    Write-Host "[WIFI] Hardening WCN7850 PCIe/NDIS power management ($wcnPmScript)..."
+    Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' `
+        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $wcnPmScript `
+        -Wait -NoNewWindow
+    Write-Host "[WIFI] WCN7850 PCIe/NDIS power management hardened."
+} else {
+    & powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS EE12F906-D277-404B-B6DA-E5FA1A576DF5 0 | Out-Null
+    & powercfg /setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS EE12F906-D277-404B-B6DA-E5FA1A576DF5 0 | Out-Null
+    & powercfg /setactive SCHEME_CURRENT | Out-Null
+    Write-Host "[WIFI] Applied fallback powercfg SUB_PCIEXPRESS ASPM=0 (FixWcn7850PciePm.ps1 not found)."
+}
+
 # 5. Collect full PnP, GPU, Audio, Input, and Perf telemetry
 Write-Ckpt "STEP6_TELEMETRY"
 Get-PnpDevice | Select-Object Status, Class, FriendlyName, InstanceId, Problem | Export-Csv "$LogDir\pnp_devices.csv" -NoTypeInformation
@@ -149,7 +166,8 @@ Write-Ckpt "STEP8_COPYLOGS"
 foreach ($lf in @(
     'adreno740.log','adreno740_d3d12.log','gpu_verify.log','sm8550_perf.log','qcom_audio.log',
     'winsheng_kbd.log','winsheng_touch.log','winsheng_sensors.log','winsheng_usb.log',
-    'winsheng_iris.log','winsheng_cam.log','winsheng_bt.log','winsheng_keys.log','winsheng_pwr.log'
+    'winsheng_iris.log','winsheng_cam.log','winsheng_bt.log','winsheng_keys.log','winsheng_pwr.log',
+    'wcn7850_pm_fix.log'
 )) {
     $srcLog = Join-Path 'C:\Users\Public' $lf
     if (Test-Path $srcLog) { Copy-Item $srcLog (Join-Path $LogDir $lf) -Force -ErrorAction SilentlyContinue }

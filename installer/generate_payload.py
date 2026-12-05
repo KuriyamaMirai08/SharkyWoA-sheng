@@ -763,12 +763,15 @@ def main() -> int:
     winpeshl_path = out_dir / "winpeshl.ini"
     winpeshl_path.write_bytes(b"[LaunchApps]\r\n%SYSTEMDRIVE%\\Windows\\System32\\cmd.exe, \"/c X:\\WinShengPeInstall.cmd\"\r\n")
 
-    # 3. Copy WinSheng drivers, firmware, 64-bit & 32-bit x86 WOW64 UMDs, tools, and WinShengInit.ps1
+    # 3. Copy WinSheng drivers, firmware, 64-bit & 32-bit x86 WOW64 UMDs, tools, WinShengInit.ps1, and FixWcn7850PciePm.ps1
     ws_dir = out_dir / "WinSheng"
     ws_dir.mkdir(parents=True, exist_ok=True)
     init_ps1 = repo_root / "scripts" / "WinShengInit.ps1"
     if init_ps1.is_file():
         shutil.copy2(init_ps1, ws_dir / "WinShengInit.ps1")
+    wcn_pm_ps1 = repo_root / "scripts" / "FixWcn7850PciePm.ps1"
+    if wcn_pm_ps1.is_file():
+        shutil.copy2(wcn_pm_ps1, ws_dir / "FixWcn7850PciePm.ps1")
     for sub in ("drivers", "firmware", "umd", "umd_x86", "tools"):
         src_sub = repo_root / "dist" / sub
         if src_sub.is_dir():
