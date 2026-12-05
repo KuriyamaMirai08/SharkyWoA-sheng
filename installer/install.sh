@@ -26,6 +26,7 @@ WIN_USER=""
 WIN_PASS=""
 ISO_PATH=""
 AUTO_DOWNLOAD_ISO=0
+FLASH_UEFI=""
 WIM_INDEX=3
 NON_INTERACTIVE=0
 SKIP_FLASH=0
@@ -46,6 +47,7 @@ Usage: ./install.sh [options]
   --download-iso            Automatically download official en-US Windows 11 ARM64 ISO from Microsoft CDN
   --index <N>               WIM edition index for fresh install (default: 3 = Windows 11 Pro)
   --uefi <path/to/uefi.img> Override UEFI image (default: dist/UEFI-sheng.img or dist/UEFI-sheng-12gb.img)
+  --flash-uefi yes|no       Flash UEFI to inactive boot slot & switch active slot (yes), or temporary fastboot boot only (no, default)
   --non-interactive         Do not prompt (use CLI flags / defaults)
   --dry-run                 Generate payload only, do not touch tablet
 EOF
@@ -65,6 +67,7 @@ while [[ $# -gt 0 ]]; do
     --download-iso) AUTO_DOWNLOAD_ISO=1; shift ;;
     --index) WIM_INDEX="$2"; shift 2 ;;
     --uefi) UEFI_IMG="$2"; shift 2 ;;
+    --flash-uefi) FLASH_UEFI="$2"; shift 2 ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
     --dry-run) SKIP_FLASH=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -173,6 +176,19 @@ if [[ "$NON_INTERACTIVE" == "0" ]]; then
       echo ""
     fi
   fi
+
+  if [[ -z "$FLASH_UEFI" ]]; then
+    echo ""
+    echo "Select UEFI boot method / 请选择 UEFI 启动方式:"
+    echo "  1) 临时启动 / Temporary fastboot boot (默认推荐，不修改 boot 分区)"
+    echo "  2) 刷入非活跃 boot 槽位并切换 / Flash to inactive boot slot & set active (保留原厂 HyperOS 在原槽位，开机直出 Sharky Boot Menu)"
+    read -rp "Enter choice [1/2] (default 1): " flash_uefi_choice
+    case "${flash_uefi_choice:-1}" in
+      1) FLASH_UEFI="no" ;;
+      2) FLASH_UEFI="yes" ;;
+      *) echo "[ERROR] Invalid choice"; exit 1 ;;
+    esac
+  fi
 fi
 
 download_official_iso() {
@@ -238,6 +254,11 @@ else
 fi
 WIN_GB="${WIN_GB:-64}"
 WIN_USER="${WIN_USER:-sheng}"
+FLASH_UEFI="${FLASH_UEFI:-no}"
+if [[ "$FLASH_UEFI" != "yes" && "$FLASH_UEFI" != "no" ]]; then
+  echo "[ERROR] Invalid --flash-uefi '$FLASH_UEFI' (expected 'yes' or 'no')."
+  exit 1
+fi
 
 if [[ "$ACTION" == "install" && "$MODE" == "dual" && "$WIN_GB" -lt 32 ]]; then
   echo "[ERROR] Windows partition size must be at least 32 GB (got ${WIN_GB} GB)."
@@ -248,6 +269,7 @@ echo ""
 echo "Configuration Summary:"
 echo "  Action      : $ACTION"
 echo "  RAM / UEFI  : ${RAM_GB}GB ($(basename "$UEFI_IMG"))"
+echo "  UEFI Flash  : $([[ "$FLASH_UEFI" == "yes" ]] && echo 'Flash to inactive boot slot & switch active (keeps Android intact)' || echo 'Temporary fastboot boot only')"
 echo "  Mode        : $MODE"
 if [[ "$ACTION" == "install" ]]; then
   [[ "$MODE" == "dual" ]] && echo "  Repartition : $REPARTITION (Windows = ${WIN_GB} GB, ESP = 300 MiB)"
@@ -350,7 +372,24 @@ else
   echo "  inject all 12 signed SM8550 ARM64 drivers + UMDs + firmware, configure UEFI BCD,"
   echo "  and reboot directly into Windows 11 desktop!"
 fi
+if [[ "$FLASH_UEFI" == "yes" ]]; then
+  CUR_SLOT="$(fastboot -s "$SERIAL" getvar current-slot 2>&1 | awk -F: '/current-slot/{gsub(/^[ \t]+|[ \t\r]+$/, "", $2); print $2; exit}')"
+  if [[ "$CUR_SLOT" == "b" ]]; then
+    OTHER_SLOT="a"
+  else
+    CUR_SLOT="a"
+    OTHER_SLOT="b"
+  fi
+  echo "[STEP 4a/4] Flashing $(basename "$UEFI_IMG") to inactive slot 'boot_${OTHER_SLOT}' (preserving Android on 'boot_${CUR_SLOT}')..."
+  fastboot -s "$SERIAL" flash "boot_${OTHER_SLOT}" "$UEFI_IMG"
+  fastboot -s "$SERIAL" set_active "$OTHER_SLOT"
+fi
 fastboot -s "$SERIAL" boot "$UEFI_IMG"
 echo ""
 echo "[OK] Handed off to WinPE! Do not disconnect power until Windows 11 desktop appears."
-echo "     Dual-Boot tip: reboot normally for Android, or run 'fastboot boot $(basename "$UEFI_IMG")' for Windows 11."
+if [[ "$FLASH_UEFI" == "yes" ]]; then
+  echo "     UEFI flashed to boot_${OTHER_SLOT} (active); stock Android preserved on boot_${CUR_SLOT}."
+  echo "     Rebooting will enter Sharky Boot Menu (Windows / HyperOS)."
+else
+  echo "     Dual-Boot tip: reboot normally for Android, or run 'fastboot boot $(basename "$UEFI_IMG")' for Windows 11."
+fi
