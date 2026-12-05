@@ -9,7 +9,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/kmd/src"
 OUT="${1:-$ROOT/build_local/v278}"
 if [ -z "${CERT_DIR:-}" ]; then
-  if [ -d "$ROOT/../../../SM8550Kit/certs" ]; then
+  if [ -d "$ROOT/../../kit/SM8550Kit/certs" ]; then
+    CERT_DIR="$ROOT/../../kit/SM8550Kit/certs"
+  elif [ -d "$ROOT/../../../SM8550Kit/certs" ]; then
     CERT_DIR="$ROOT/../../../SM8550Kit/certs"
   else
     CERT_DIR="$ROOT/../SM8550Kit/certs"

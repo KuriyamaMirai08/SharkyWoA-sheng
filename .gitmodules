@@ -10,3 +10,39 @@
 [submodule "drivers/adreno740/umd/d3d12"]
 	path = drivers/adreno740/umd/d3d12
 	url = ../Adreno740-D3D12-VKD3D.git
+[submodule "drivers/SM8550Perf"]
+	path = drivers/SM8550Perf
+	url = ../SM8550Perf.git
+[submodule "drivers/QcomAudio"]
+	path = drivers/QcomAudio
+	url = ../QcomAudio.git
+[submodule "drivers/QcomPower"]
+	path = drivers/QcomPower
+	url = ../QcomPower.git
+[submodule "drivers/QcomUsb"]
+	path = drivers/QcomUsb
+	url = ../QcomUsb.git
+[submodule "drivers/QcomWcn7850"]
+	path = drivers/QcomWcn7850
+	url = ../QcomWcn7850.git
+[submodule "drivers/QcomSensors"]
+	path = drivers/QcomSensors
+	url = ../QcomSensors.git
+[submodule "drivers/QcomCamera"]
+	path = drivers/QcomCamera
+	url = ../QcomCamera.git
+[submodule "drivers/QcomIris"]
+	path = drivers/QcomIris
+	url = ../QcomIris.git
+[submodule "drivers/NanosicKeyboard"]
+	path = drivers/NanosicKeyboard
+	url = ../NanosicKeyboard.git
+[submodule "drivers/NovatekTouch"]
+	path = drivers/NovatekTouch
+	url = ../NovatekTouch.git
+[submodule "kit/SM8550Kit"]
+	path = kit/SM8550Kit
+	url = ../SM8550Kit.git
+[submodule "uefi/UEFI-sheng"]
+	path = uefi/UEFI-sheng
+	url = ../UEFI-sheng.git

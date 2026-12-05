@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT.parent
-KIT = WORKSPACE / "SM8550Kit"
+KIT = (ROOT / "kit" / "SM8550Kit") if (ROOT / "kit" / "SM8550Kit" / "tools" / "win_arm64_build.py").exists() else (WORKSPACE / "SM8550Kit")
 DIST = ROOT / "dist" / "drivers"
 
 DRIVERS = [
@@ -28,7 +28,8 @@ def main() -> int:
     print(f"Building modular drivers for {manifest['board']['model']} ({manifest['board']['soc']})")
     DIST.mkdir(parents=True, exist_ok=True)
     for name, srcs, imports in DRIVERS:
-        drv_dir = WORKSPACE / name
+        sub_dir = ROOT / "drivers" / name
+        drv_dir = sub_dir if (sub_dir / "src").exists() else (WORKSPACE / name)
         cmd = [
             sys.executable, str(KIT / "tools" / "win_arm64_build.py"),
             "--name", name,

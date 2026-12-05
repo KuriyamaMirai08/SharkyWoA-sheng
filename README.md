@@ -9,7 +9,7 @@ Modular open-source UEFI (**Sharky Boot Menu**), ACPI, signed ARM64 kernel drive
 
 ## Cloning with Submodules
 
-The Adreno 740 graphics stack is split into 4 modular repositories under [`SharkyWoA`](https://github.com/SharkyWoA) and linked into this main repository via git submodules under `drivers/adreno740/`:
+All 16 modular repositories under [`SharkyWoA`](https://github.com/SharkyWoA) (the 4 split Adreno 740 GPU repos, all 10 peripheral/SoC drivers, `SM8550Kit`, and `UEFI-sheng`) are linked directly into this main repository via git submodules:
 
 ```bash
 git clone --recurse-submodules https://github.com/SharkyWoA/SharkyWoA-sheng.git
@@ -40,22 +40,22 @@ The interactive installer prompts for:
 | D3D11 Bridge UMD | [`SharkyWoA/Adreno740-D3D11-DXVK`](https://github.com/SharkyWoA/Adreno740-D3D11-DXVK) | `drivers/adreno740/umd/d3d11` | Pure-DXVK WDDM D3D11 UMD (`adreno740_d3d11umd.dll` ARM64X + `_x86.dll` WOW64) + Iris D3D11VA hardware video bridge (built on **DXVK** `doitsujin/dxvk` & `anonymix007/dxvk` `umd` branch, adapted from `Droid-VM/virtio-d3d11` and Turing Software LLC `triton`) |
 | D3D12 Bridge UMD | [`SharkyWoA/Adreno740-D3D12-VKD3D`](https://github.com/SharkyWoA/Adreno740-D3D12-VKD3D) | `drivers/adreno740/umd/d3d12` | Clean-room WDDM D3D12 <-> `vkd3d-proton` / Turnip UMD bridge (`adreno740_d3d12umd.dll` ARM64X + `_x86.dll` WOW64) |
 
-### Platform, Firmware & Peripheral Drivers
+### Platform, Firmware & Peripheral Drivers (Linked via Git Submodules)
 
-| Component | Repository | Role |
-|---|---|---|
-| Core Kit | [`SharkyWoA/SM8550Kit`](https://github.com/SharkyWoA/SM8550Kit) | Shared SM8550 MMIO, TLMM/GIC-600 self-heal, GENI SPI/I2C, SMMU, Clang+lld-link+osslsigncode toolchain |
-| UEFI & ACPI | [`SharkyWoA/UEFI-sheng`](https://github.com/SharkyWoA/UEFI-sheng) | Mu-Silicium UEFI, Sharky Boot Menu, UFS 4.0, PCIe0 ECAM, `SSDT_Sheng` ACPI tables |
-| CPU & Thermal | [`SharkyWoA/SM8550Perf`](https://github.com/SharkyWoA/SM8550Perf) | 25 ms `schedutil` EPSS DVFS (L3/Silver/Gold/Prime), 14-zone `step_wise` TSENS v2, Modern Standby floor parking |
-| Video Codec | [`SharkyWoA/QcomIris`](https://github.com/SharkyWoA/QcomIris) | SM8550 Iris VPU Gen2 H.264/HEVC/VP9/AV1 HW decode & 10-bit P010 HEVC Main10 encode + D3D11VA/MFT |
-| Wi-Fi 7 & BT | [`SharkyWoA/QcomWcn7850`](https://github.com/SharkyWoA/QcomWcn7850) | Qualcomm WCN7850 PCIe0 Wi-Fi 7 (MHI/GICv2m) + UART14 Bluetooth 5.3 |
-| Audio & ADSP | [`SharkyWoA/QcomAudio`](https://github.com/SharkyWoA/QcomAudio) | ADSP PIL, AudioReach, WCD9380, 6× CS35L43 speaker amps, PM8550B UCSI/battmgr & Xiaomi MiPPS |
-| Power & Keys | [`SharkyWoA/QcomPower`](https://github.com/SharkyWoA/QcomPower) | Battery class miniport (IPC v2 health/SOH/FG1+FG2 mWh) + GPIO hardware keys |
-| Touch & Pen | [`SharkyWoA/NovatekTouch`](https://github.com/SharkyWoA/NovatekTouch) | Novatek NT36532E GENI SPI touchscreen + Xiaomi Pen stylus + GSIV 240 self-heal |
-| Keyboard | [`SharkyWoA/NanosicKeyboard`](https://github.com/SharkyWoA/NanosicKeyboard) | Nanosic WN8030 POGO keyboard, touchpad, backlight + QTEE DevAuth + GSIV 240 self-heal |
-| Sensors | [`SharkyWoA/QcomSensors`](https://github.com/SharkyWoA/QcomSensors) | SSC FastRPC QSH ALS ambient light sensor, IMU, Hall lid sensor + GSIV 240 self-heal |
-| Camera | [`SharkyWoA/QcomCamera`](https://github.com/SharkyWoA/QcomCamera) | Titan 780 MIPI CSI-2 AVStream dual-camera (Rear S5KJN1 50 MP + Front OV32D40 32 MP) |
-| USB-C & DP | [`SharkyWoA/QcomUsb`](https://github.com/SharkyWoA/QcomUsb) | SM8550 DWC3 USB3 + Parade PS5169 DP Alt-Mode repeated-start I2C mux |
+| Component | Repository | Submodule Path | Role |
+|---|---|---|---|
+| Core Kit | [`SharkyWoA/SM8550Kit`](https://github.com/SharkyWoA/SM8550Kit) | `kit/SM8550Kit` | Shared SM8550 MMIO, TLMM/GIC-600 self-heal, GENI SPI/I2C, SMMU, Clang+lld-link+osslsigncode toolchain |
+| UEFI & ACPI | [`SharkyWoA/UEFI-sheng`](https://github.com/SharkyWoA/UEFI-sheng) | `uefi/UEFI-sheng` | Mu-Silicium UEFI, Sharky Boot Menu, UFS 4.0, PCIe0 ECAM, `SSDT_Sheng` ACPI tables |
+| CPU & Thermal | [`SharkyWoA/SM8550Perf`](https://github.com/SharkyWoA/SM8550Perf) | `drivers/SM8550Perf` | 25 ms `schedutil` EPSS DVFS (L3/Silver/Gold/Prime), 14-zone `step_wise` TSENS v2, Modern Standby floor parking |
+| Video Codec | [`SharkyWoA/QcomIris`](https://github.com/SharkyWoA/QcomIris) | `drivers/QcomIris` | SM8550 Iris VPU Gen2 H.264/HEVC/VP9/AV1 HW decode & 10-bit P010 HEVC Main10 encode + D3D11VA/MFT |
+| Wi-Fi 7 & BT | [`SharkyWoA/QcomWcn7850`](https://github.com/SharkyWoA/QcomWcn7850) | `drivers/QcomWcn7850` | Qualcomm WCN7850 PCIe0 Wi-Fi 7 (MHI/GICv2m) + UART14 Bluetooth 5.3 |
+| Audio & ADSP | [`SharkyWoA/QcomAudio`](https://github.com/SharkyWoA/QcomAudio) | `drivers/QcomAudio` | ADSP PIL, AudioReach, WCD9380, 6× CS35L43 speaker amps, PM8550B UCSI/battmgr & Xiaomi MiPPS |
+| Power & Keys | [`SharkyWoA/QcomPower`](https://github.com/SharkyWoA/QcomPower) | `drivers/QcomPower` | Battery class miniport (IPC v2 health/SOH/FG1+FG2 mWh) + GPIO hardware keys |
+| Touch & Pen | [`SharkyWoA/NovatekTouch`](https://github.com/SharkyWoA/NovatekTouch) | `drivers/NovatekTouch` | Novatek NT36532E GENI SPI touchscreen + Xiaomi Pen stylus + GSIV 240 self-heal |
+| Keyboard | [`SharkyWoA/NanosicKeyboard`](https://github.com/SharkyWoA/NanosicKeyboard) | `drivers/NanosicKeyboard` | Nanosic WN8030 POGO keyboard, touchpad, backlight + QTEE DevAuth + GSIV 240 self-heal |
+| Sensors | [`SharkyWoA/QcomSensors`](https://github.com/SharkyWoA/QcomSensors) | `drivers/QcomSensors` | SSC FastRPC QSH ALS ambient light sensor, IMU, Hall lid sensor + GSIV 240 self-heal |
+| Camera | [`SharkyWoA/QcomCamera`](https://github.com/SharkyWoA/QcomCamera) | `drivers/QcomCamera` | Titan 780 MIPI CSI-2 AVStream dual-camera (Rear S5KJN1 50 MP + Front OV32D40 32 MP) |
+| USB-C & DP | [`SharkyWoA/QcomUsb`](https://github.com/SharkyWoA/QcomUsb) | `drivers/QcomUsb` | SM8550 DWC3 USB3 + Parade PS5169 DP Alt-Mode repeated-start I2C mux |
 
 ## Local Toolchains
 
