@@ -21,19 +21,43 @@ if (-not $AsSystem) {
     & powercfg /setactive SCHEME_CURRENT | Out-Null
     Log '[OK] powercfg SUB_PCIEXPRESS ASPM = 0 (AC+DC)'
 
-    # Self-elevate to NT AUTHORITY\SYSTEM via one-shot Scheduled Task so HKLM\SYSTEM\...\Enum\PCI is writable
+    # Self-elevate to NT AUTHORITY\SYSTEM via triggerless Scheduled Task with AllowStartIfOnBatteries
+    # so HKLM\SYSTEM\...\Enum\PCI is writable on both AC and battery without /ST past-time failures
     $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     if ($who -notlike '*SYSTEM*') {
         $self = $MyInvocation.MyCommand.Path
-        & schtasks /Create /TN 'WinShengFixWcnPm' /SC ONCE /ST 00:00 /RU SYSTEM /RL HIGHEST /F /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$self`" -AsSystem" | Out-Null
-        if ($LASTEXITCODE -eq 0) {
-            & schtasks /Run /TN 'WinShengFixWcnPm' | Out-Null
-            Start-Sleep -Seconds 3
-            & schtasks /Delete /TN 'WinShengFixWcnPm' /F | Out-Null
-            Log '[OK] Delegated PCI Enum + NIC Class registry hardening to SYSTEM task'
+        $taskName = 'WinShengFixWcnPm'
+        $delegatedOk = $false
+        try {
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+            $psExe     = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+            $action    = New-ScheduledTaskAction -Execute $psExe -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$self`" -AsSystem"
+            $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+            $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+            Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+            Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
+
+            for ($i = 0; $i -lt 30; $i++) {
+                Start-Sleep -Milliseconds 500
+                $t = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                if (-not $t -or $t.State -ne 'Running') { break }
+            }
+            Start-Sleep -Milliseconds 300
+            $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
+            if ($info -and $info.LastRunTime -gt [datetime]'2000-01-01' -and $info.LastTaskResult -eq 0) {
+                $delegatedOk = $true
+                Log ("[OK] Delegated PCI Enum + NIC Class registry hardening to SYSTEM task (LastTaskResult=0)")
+            } else {
+                $code = if ($info) { $info.LastTaskResult } else { 'unknown' }
+                Log ("[WARN] SYSTEM task did not confirm success (LastTaskResult=$code); attempting direct registry writes")
+            }
+        } catch {
+            Log ("[WARN] Register/Start-ScheduledTask failed ($($_.Exception.Message)); attempting direct registry writes")
+        } finally {
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        if ($delegatedOk) {
             exit 0
-        } else {
-            Log "[WARN] schtasks /Create failed (exit=$LASTEXITCODE, user=$who); attempting direct registry writes"
         }
     }
 }
