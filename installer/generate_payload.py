@@ -643,73 +643,8 @@ def extract_and_split_iso(iso_path: Path, out_dir: Path, winpe_only: bool = Fals
         shutil.rmtree(temp_mount_dir, ignore_errors=True)
 
 
-def raw_to_android_sparse(src_path: Path, dst_path: Path, blk_sz: int = 4096, max_raw_blks: int = 16384) -> None:
-    """Convert raw FAT32 image to Android sparse image (0xED26FF3A) with <=64 MiB chunks (zero external deps)."""
-    import struct
-    file_sz = src_path.stat().st_size
-    total_blks = (file_sz + blk_sz - 1) // blk_sz
-    zero_blk = b"\x00" * blk_sz
-    chunks = 0
-    zero_run = 0
-    raw_buf = bytearray()
-
-    with open(src_path, "rb") as fin, open(dst_path, "wb") as fout:
-        fout.write(b"\x00" * 28)
-
-        def flush_raw() -> None:
-            nonlocal chunks
-            if not raw_buf:
-                return
-            nblks = len(raw_buf) // blk_sz
-            fout.write(struct.pack("<HHII", 0xCAC1, 0, nblks, 12 + len(raw_buf)))
-            fout.write(raw_buf)
-            raw_buf.clear()
-            chunks += 1
-
-        def flush_zero() -> None:
-            nonlocal chunks, zero_run
-            if not zero_run:
-                return
-            # MUST use CHUNK_TYPE_FILL (0xCAC2, fill_val=0) instead of DONT_CARE (0xCAC3)!
-            # DONT_CARE skips writing blocks on UFS, leaving stale garbage in zero-filled pages
-            # of BCD, boot.sdi, boot.wim, and FAT32 tables.
-            fout.write(struct.pack("<HHIII", 0xCAC2, 0, zero_run, 16, 0))
-            zero_run = 0
-            chunks += 1
-
-        slice_sz = 4 * 1024 * 1024
-        done = 0
-        while done < file_sz:
-            data = fin.read(slice_sz)
-            if not data:
-                break
-            if len(data) % blk_sz:
-                data += b"\x00" * (blk_sz - (len(data) % blk_sz))
-            if data == b"\x00" * len(data):
-                flush_raw()
-                zero_run += len(data) // blk_sz
-            else:
-                for off in range(0, len(data), blk_sz):
-                    blk = data[off:off + blk_sz]
-                    if blk == zero_blk:
-                        flush_raw()
-                        zero_run += 1
-                    else:
-                        flush_zero()
-                        raw_buf.extend(blk)
-                        if len(raw_buf) // blk_sz >= max_raw_blks:
-                            flush_raw()
-            done += len(data)
-        flush_raw()
-        flush_zero()
-
-        fout.seek(0)
-        fout.write(struct.pack("<IHHHHIIII", 0xED26FF3A, 1, 0, 28, 12, blk_sz, total_blks, chunks, 0))
-    print(f"[OK] Built Android sparse staging image: {dst_path} ({dst_path.stat().st_size // (1024*1024)} MiB, chunks={chunks})")
-
-
 def build_fat32_stage_image(payload_dir: Path, stage_img: Path, size_mb: int = 0) -> None:
-    """Create a 4096-byte-sector FAT32 Android-sparse image (matching UFS 4.0 LUN0) for `fastboot flash -S 512M`."""
+    """Create a 4096-byte-sector raw FAT32 image (matching UFS 4.0 LUN0) for flash_raw_sparse.py."""
     raw_img = stage_img.with_suffix(".raw.img")
     for p in (stage_img, raw_img):
         if p.exists():
@@ -763,13 +698,10 @@ def build_fat32_stage_image(payload_dir: Path, stage_img: Path, size_mb: int = 0
         raise RuntimeError(f"Expected 4096-byte FAT32 sectors for UFS 4.0, got {bps}")
     if clean_src:
         shutil.rmtree(payload_dir, ignore_errors=True)
-    free_bytes = shutil.disk_usage(stage_img.parent).free
-    if free_bytes < raw_img.stat().st_size + (1024 * 1024 * 1024):
-        print(f"[INFO] Low host disk space ({free_bytes // (1024**3)} GiB free); keeping 4K-sector raw FAT32 for 'fastboot flash -S 512M'.")
-        raw_img.replace(stage_img)
-    else:
-        raw_to_android_sparse(raw_img, stage_img)
-        raw_img.unlink(missing_ok=True)
+    # Always keep the 4K-sector raw FAT32 image so flash_raw_sparse.py streams it via
+    # the hardware-verified flash_raw_in_sparse_chunks() path on all hosts regardless of free disk space.
+    raw_img.replace(stage_img)
+    print(f"[OK] Built 4K-sector FAT32 staging image: {stage_img} ({stage_img.stat().st_size // (1024 * 1024)} MiB)")
 
 
 def main() -> int:
