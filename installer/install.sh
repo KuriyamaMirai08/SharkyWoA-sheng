@@ -12,6 +12,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 UEFI_IMG="${UEFI_IMG:-}"
 WORK_DIR="${WORK_DIR:-$REPO_ROOT/out_installer}"
 
+# Official Microsoft static CDN for Windows 11 ARM64 (en-US, multi-edition, 6.80 GiB)
+DEFAULT_WIN11_ISO_URL="https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENT_CONSUMER_A64FRE_en-us.iso"
+DEFAULT_WIN11_ISO_BYTES=7299147776
+DEFAULT_WIN11_ISO_NAME="Win11_ARM64_en-US.iso"
+
 ACTION=""
 RAM_GB=""
 MODE=""
@@ -20,6 +25,7 @@ REPARTITION=""
 WIN_USER=""
 WIN_PASS=""
 ISO_PATH=""
+AUTO_DOWNLOAD_ISO=0
 WIM_INDEX=3
 NON_INTERACTIVE=0
 SKIP_FLASH=0
@@ -36,7 +42,8 @@ Usage: ./install.sh [options]
   --repartition yes|no      Resize userdata in dual-boot fresh install (default: yes)
   --user <username>         Windows local administrator username (default: sheng)
   --pass <password>         Windows password (empty allowed for auto-logon)
-  --iso <path/to/26h2.iso>  Path to Windows 11 26H2 ARM64 ISO
+  --iso <path/to/win11.iso> Path to local Windows 11 ARM64 ISO (if omitted, can auto-download en-US from Microsoft CDN)
+  --download-iso            Automatically download official en-US Windows 11 ARM64 ISO from Microsoft CDN
   --index <N>               WIM edition index for fresh install (default: 3 = Windows 11 Pro)
   --uefi <path/to/uefi.img> Override UEFI image (default: dist/UEFI-sheng.img or dist/UEFI-sheng-12gb.img)
   --non-interactive         Do not prompt (use CLI flags / defaults)
@@ -55,6 +62,7 @@ while [[ $# -gt 0 ]]; do
     --user) WIN_USER="$2"; shift 2 ;;
     --pass) WIN_PASS="$2"; shift 2 ;;
     --iso) ISO_PATH="$2"; shift 2 ;;
+    --download-iso) AUTO_DOWNLOAD_ISO=1; shift ;;
     --index) WIM_INDEX="$2"; shift 2 ;;
     --uefi) UEFI_IMG="$2"; shift 2 ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
@@ -83,6 +91,20 @@ if [[ "$SKIP_FLASH" == "0" ]] && ! command -v mkfs.vfat >/dev/null 2>&1 && ! com
 fi
 
 if [[ "$NON_INTERACTIVE" == "0" ]]; then
+  if [[ -z "$ISO_PATH" && "$AUTO_DOWNLOAD_ISO" == "0" ]]; then
+    echo ""
+    echo "Select Windows 11 ARM64 ISO source / 请选择 Windows 11 ARM64 镜像来源:"
+    echo "  1) 自动从微软官方 CDN 下载 en-US 原版镜像 (推荐，约 6.8 GB，支持断点续传)"
+    echo "     Auto-download official en-US Windows 11 ARM64 ISO from Microsoft CDN"
+    echo "  2) 使用本地已有的 ISO 文件 / Use an existing local ISO file"
+    read -rp "Enter choice [1/2] (default 1): " iso_src_choice
+    case "${iso_src_choice:-1}" in
+      1) AUTO_DOWNLOAD_ISO=1 ;;
+      2) read -rp "Enter path to local Windows 11 ARM64 ISO: " ISO_PATH ;;
+      *) echo "[ERROR] Invalid choice"; exit 1 ;;
+    esac
+  fi
+
   if [[ -z "$ACTION" ]]; then
     echo ""
     echo "Select operation / 请选择操作:"
@@ -151,14 +173,43 @@ if [[ "$NON_INTERACTIVE" == "0" ]]; then
       echo ""
     fi
   fi
+fi
 
-  if [[ -z "$ISO_PATH" ]]; then
-    if [[ "$ACTION" == "update-drivers" ]]; then
-      echo ""
-      echo "[INFO] ISO is only used to extract WinPE (boot.wim) for offline driver update;"
-      echo "       your existing Windows installation and personal files will NOT be formatted."
+download_official_iso() {
+  mkdir -p "$WORK_DIR"
+  local dst="$WORK_DIR/$DEFAULT_WIN11_ISO_NAME"
+  local cur_sz=0
+  if [[ -f "$dst" ]]; then
+    cur_sz="$(wc -c < "$dst" | tr -d '[:space:]')"
+    if [[ "$cur_sz" == "$DEFAULT_WIN11_ISO_BYTES" ]]; then
+      echo "[OK] Reusing verified official en-US ISO: $dst (6.80 GiB)"
+      ISO_PATH="$dst"
+      return 0
     fi
-    read -rp "Enter path to Windows 11 26H2 ARM64 ISO: " ISO_PATH
+    echo "[INFO] Resuming incomplete ISO download ($((cur_sz / 1048576)) / $((DEFAULT_WIN11_ISO_BYTES / 1048576)) MiB)..."
+  else
+    echo "[INFO] Downloading official en-US Windows 11 ARM64 ISO from Microsoft CDN (6.80 GiB)..."
+    echo "       URL: $DEFAULT_WIN11_ISO_URL"
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "[ERROR] Missing required tool: curl"
+    exit 1
+  fi
+  curl -fL -C - --retry 5 --retry-delay 3 --progress-bar -o "$dst" "$DEFAULT_WIN11_ISO_URL"
+  cur_sz="$(wc -c < "$dst" | tr -d '[:space:]')"
+  if [[ "$cur_sz" != "$DEFAULT_WIN11_ISO_BYTES" ]]; then
+    echo "[ERROR] Downloaded ISO size mismatch (got $cur_sz bytes, expected $DEFAULT_WIN11_ISO_BYTES). Re-run to resume."
+    exit 1
+  fi
+  echo "[OK] Official en-US Windows 11 ARM64 ISO downloaded & size-verified: $dst"
+  ISO_PATH="$dst"
+}
+
+if [[ "$AUTO_DOWNLOAD_ISO" == "1" && -z "$ISO_PATH" ]]; then
+  if [[ "$SKIP_FLASH" == "1" ]]; then
+    echo "[DRY-RUN] Would auto-download official en-US ISO from Microsoft CDN to $WORK_DIR/$DEFAULT_WIN11_ISO_NAME"
+  else
+    download_official_iso
   fi
 fi
 

@@ -162,7 +162,7 @@ for %%T in (1 2 3 4 5 6 7 8 9 10) do (
     if not defined UFS_DISK (
         echo list disk | diskpart > X:\\dp_disks.txt
         for /f "tokens=1,2,4,5" %%A in (X:\\dp_disks.txt) do (
-            if /I "%%A"=="Disk" if /I "%%D"=="GB" if %%C GEQ 50 set "UFS_DISK=%%B"
+            if /I "%%D"=="GB" if %%C GEQ 50 if not "%%B"=="###" set "UFS_DISK=%%B"
         )
         if not defined UFS_DISK ping -n 3 127.0.0.1 >nul
     )
@@ -373,7 +373,7 @@ for %%T in (1 2 3 4 5 6 7 8 9 10) do (
     if not defined UFS_DISK (
         echo list disk | diskpart > X:\\dp_disks.txt
         for /f "tokens=1,2,4,5" %%A in (X:\\dp_disks.txt) do (
-            if /I "%%A"=="Disk" if /I "%%D"=="GB" if %%C GEQ 50 set "UFS_DISK=%%B"
+            if /I "%%D"=="GB" if %%C GEQ 50 if not "%%B"=="###" set "UFS_DISK=%%B"
         )
         if not defined UFS_DISK ping -n 3 127.0.0.1 >nul
     )
