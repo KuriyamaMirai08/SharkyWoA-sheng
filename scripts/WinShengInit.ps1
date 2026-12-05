@@ -148,6 +148,12 @@ if (Test-Path $wcnPmScript) {
     Write-Host "[WIFI] Applied fallback powercfg SUB_PCIEXPRESS ASPM=0 (FixWcn7850PciePm.ps1 not found)."
 }
 
+# 4c. Enable Windows Adaptive Brightness (backed by QcomAudio FastRPC QSH ALS -> QcomSensors HID ALS)
+& powercfg /setacvalueindex SCHEME_CURRENT SUB_VIDEO ADAPTBRIGHT 1 | Out-Null
+& powercfg /setdcvalueindex SCHEME_CURRENT SUB_VIDEO ADAPTBRIGHT 1 | Out-Null
+& powercfg /setactive SCHEME_CURRENT | Out-Null
+Write-Host "[ALS] Enabled Windows Adaptive Brightness (ADAPTBRIGHT=1 on AC & DC)."
+
 # 5. Collect full PnP, GPU, Audio, Input, and Perf telemetry
 Write-Ckpt "STEP6_TELEMETRY"
 Get-PnpDevice | Select-Object Status, Class, FriendlyName, InstanceId, Problem | Export-Csv "$LogDir\pnp_devices.csv" -NoTypeInformation
