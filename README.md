@@ -4,6 +4,9 @@ Modular open-source UEFI (**Sharky Boot Menu**), ACPI, signed ARM64 kernel drive
 
 > **Only prerequisite:** bring your own **Windows 11 26H2 ARM64 ISO**.
 
+> [!CAUTION]
+> **分发声明：请勿将本项目及其发布文件发布或转载至酷安，严禁使用任何中国的网盘进行分发。**
+
 ## Cloning with Submodules
 
 The Adreno 740 graphics stack is split into 4 modular repositories under [`SharkyWoA`](https://github.com/SharkyWoA) and linked into this main repository via git submodules under `drivers/adreno740/`:
