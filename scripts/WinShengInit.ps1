@@ -23,9 +23,17 @@ Start-Transcript -Path $InitLog -Append
 
 Write-Host "=== WinSheng Unattended Init (Xiaomi Pad 6S Pro / SM8550) ==="
 
-# 1. Keep Android UFS LUNs offline (SanPolicy = 4), guard LUN 0..5 Primary GPT, and keep test-signing enabled
+# 1. Keep Android UFS LUNs offline (SanPolicy = 4), disable unsupported S4 Hibernate / Fast Startup
+#    (prevents 0x133 DPC_WATCHDOG_VIOLATION on 5% critical battery or hybrid shutdown), guard GPT, keep testsigning on
 Write-Ckpt 'STEP1_GPTFIX'
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\partmgr\Parameters" /v SanPolicy /t REG_DWORD /d 4 /f | Out-Null
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f | Out-Null
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\Power" /v HibernateEnabled /t REG_DWORD /d 0 /f | Out-Null
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\Power" /v HibernateEnabledDefault /t REG_DWORD /d 0 /f | Out-Null
+powercfg /h off | Out-Null
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_BATTERY BATACTIONCRIT 3 | Out-Null
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BATTERY BATACTIONCRIT 0 | Out-Null
+powercfg /setactive SCHEME_CURRENT | Out-Null
 bcdedit /set testsigning on | Out-Null
 if (Test-Path 'C:\Windows\System32\WinShengGptFix.exe') {
     & 'C:\Windows\System32\WinShengGptFix.exe'

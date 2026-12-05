@@ -4,6 +4,9 @@ Modular open-source UEFI (**Sharky Boot Menu**), ACPI, signed ARM64 kernel drive
 
 > **Only prerequisite:** bring your own **Windows 11 26H2 ARM64 ISO**.
 
+> [!NOTE]
+> **RAM Variants / 内存版本支持：** 安装脚本内置 **8GB RAM**（`dist/UEFI-sheng.img`）与 **12GB RAM**（`dist/UEFI-sheng-12gb.img`）两套 UEFI 内存映射表，可在启动安装脚本时交互选择（或通过 `--ram 8` / `--ram 12` 指定）。16GB 机型暂未适配。
+
 > [!CAUTION]
 > **分发声明：请勿将本项目及其发布文件发布或转载至酷安，严禁使用任何中国的网盘进行分发。**
 
@@ -22,12 +25,14 @@ git clone --recurse-submodules https://github.com/SharkyWoA/SharkyWoA-sheng.git
   ./installer/install.sh
   ```
 
-The interactive installer prompts for:
-1. **Install Mode**:
+The interactive installer first prompts you to choose an operation:
+1. **全新安装 / Fresh Install**:
    - **Dual-Boot**: preserves Android / HyperOS (`super`, shrunk `userdata`, stock `boot_a`/`boot_b`), native Fastboot `partition:0` GPT generation, custom Windows partition size (GB), and **Sharky Boot Menu** dual-boot selection.
    - **Single-Boot**: installs full-disk Windows 11 on `userdata` + `rescue` ESP.
-2. **Windows Account**: username and password (password may be left empty for automatic login).
-3. **Windows 11 26H2 ARM64 ISO**: extracts, splits `install.wim` into FAT32-safe `.swm` chunks, generates `unattend.xml`, injects WinPE automation + `WinShengGptFix` + `WinShengRebootFastboot` + signed drivers/firmware, and completes Windows installation unattended.
+   - Configures Windows username/password, extracts & splits `install.wim` into FAT32-safe `.swm` chunks, injects WinPE automation + `WinShengGptFix` + `WinShengRebootFastboot` + all 12 signed drivers/UMDs/firmware + S4 Hibernate fix, and installs Windows 11 26H2 unattended.
+2. **仅更新所有驱动 / Update All Drivers Only** (`./installer/install.sh --update-drivers`):
+   - Preserves your existing Windows 11 installation, user data, and Android partitions (no repartitioning, no formatting `WIN11`, no `install.wim` extraction).
+   - Boots a lightweight WinPE image (~650 MiB) to update all 12 signed SM8550 ARM64 drivers, Mesa/DXVK/vkd3d UMDs, ADSP/GPU/Wi-Fi firmware, trust certificates, and S4 Hibernate/power configuration offline, then reboots cleanly back into Windows 11.
 
 ## Multi-Repository Architecture (`components.toml`)
 

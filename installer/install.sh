@@ -9,9 +9,11 @@ export PATH="/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-UEFI_IMG="${UEFI_IMG:-$REPO_ROOT/dist/UEFI-sheng.img}"
+UEFI_IMG="${UEFI_IMG:-}"
 WORK_DIR="${WORK_DIR:-$REPO_ROOT/out_installer}"
 
+ACTION=""
+RAM_GB=""
 MODE=""
 WIN_GB=""
 REPARTITION=""
@@ -25,14 +27,18 @@ SKIP_FLASH=0
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
-  --mode dual|single        Install mode (default: interactive prompt)
-  --win-gb <GB>             Windows partition size in GB for dual-boot (default: 64)
-  --repartition yes|no      Resize userdata in dual-boot mode (default: yes)
+  --action install|update-drivers
+                            Action: fresh install or update all drivers only (default: interactive prompt)
+  --update-drivers          Shorthand for --action update-drivers
+  --ram 8|12                Tablet RAM variant: 8GB or 12GB (selects UEFI memory map, default: interactive prompt)
+  --mode dual|single        Layout mode (default: interactive prompt)
+  --win-gb <GB>             Windows partition size in GB for dual-boot fresh install (default: 64)
+  --repartition yes|no      Resize userdata in dual-boot fresh install (default: yes)
   --user <username>         Windows local administrator username (default: sheng)
   --pass <password>         Windows password (empty allowed for auto-logon)
   --iso <path/to/26h2.iso>  Path to Windows 11 26H2 ARM64 ISO
-  --index <N>               WIM edition index (default: 3 = Windows 11 Pro)
-  --uefi <path/to/uefi.img> Override UEFI image (default: dist/UEFI-sheng.img)
+  --index <N>               WIM edition index for fresh install (default: 3 = Windows 11 Pro)
+  --uefi <path/to/uefi.img> Override UEFI image (default: dist/UEFI-sheng.img or dist/UEFI-sheng-12gb.img)
   --non-interactive         Do not prompt (use CLI flags / defaults)
   --dry-run                 Generate payload only, do not touch tablet
 EOF
@@ -40,6 +46,9 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --action) ACTION="$2"; shift 2 ;;
+    --update-drivers) ACTION="update-drivers"; shift ;;
+    --ram) RAM_GB="$2"; shift 2 ;;
     --mode) MODE="$2"; shift 2 ;;
     --win-gb) WIN_GB="$2"; shift 2 ;;
     --repartition) REPARTITION="$2"; shift 2 ;;
@@ -74,11 +83,45 @@ if [[ "$SKIP_FLASH" == "0" ]] && ! command -v mkfs.vfat >/dev/null 2>&1 && ! com
 fi
 
 if [[ "$NON_INTERACTIVE" == "0" ]]; then
+  if [[ -z "$ACTION" ]]; then
+    echo ""
+    echo "Select operation / 请选择操作:"
+    echo "  1) 全新安装 / Fresh Install"
+    echo "     (Install Windows 11 26H2 ARM64 + all signed SM8550 drivers & UMDs)"
+    echo "  2) 仅更新所有驱动 / Update All Drivers Only"
+    echo "     (Keep existing Windows 11 & personal data, update all drivers/UMDs/firmware)"
+    read -rp "Enter choice [1/2] (default 1): " action_choice
+    case "${action_choice:-1}" in
+      1) ACTION="install" ;;
+      2) ACTION="update-drivers" ;;
+      *) echo "[ERROR] Invalid choice"; exit 1 ;;
+    esac
+  fi
+
+  if [[ -z "$RAM_GB" && -z "$UEFI_IMG" ]]; then
+    echo ""
+    echo "Select tablet RAM variant / 请选择平板内存版本 (UEFI Memory Map):"
+    echo "  1) 8GB RAM  (UEFI-sheng.img)"
+    echo "  2) 12GB RAM (UEFI-sheng-12gb.img)"
+    read -rp "Enter choice [1/2] (default 1): " ram_choice
+    case "${ram_choice:-1}" in
+      1) RAM_GB="8" ;;
+      2) RAM_GB="12" ;;
+      *) echo "[ERROR] Invalid choice"; exit 1 ;;
+    esac
+  fi
+
   if [[ -z "$MODE" ]]; then
     echo ""
-    echo "Select installation mode:"
-    echo "  1) Dual-Boot  (Keep Android & existing userdata, shrink userdata for Windows)"
-    echo "  2) Single-Boot (Full-disk Windows 11 on userdata)"
+    if [[ "$ACTION" == "update-drivers" ]]; then
+      echo "Select existing Windows partition layout / 请选择当前 Windows 分区模式:"
+      echo "  1) Dual-Boot  (双系统: WINESP + WINSTAGE + WIN11)"
+      echo "  2) Single-Boot (单系统: rescue + super + userdata)"
+    else
+      echo "Select installation mode / 请选择安装模式:"
+      echo "  1) Dual-Boot  (Keep Android & existing userdata, shrink userdata for Windows)"
+      echo "  2) Single-Boot (Full-disk Windows 11 on userdata)"
+    fi
     read -rp "Enter choice [1/2] (default 1): " choice
     case "${choice:-1}" in
       1) MODE="dual" ;;
@@ -87,52 +130,89 @@ if [[ "$NON_INTERACTIVE" == "0" ]]; then
     esac
   fi
 
-  if [[ "$MODE" == "dual" ]]; then
-    if [[ -z "$REPARTITION" ]]; then
-      read -rp "Repartition / shrink userdata for Windows? [Y/n] (default Y): " rp
-      [[ "${rp:-Y}" =~ ^[Nn]$ ]] && REPARTITION="no" || REPARTITION="yes"
+  if [[ "$ACTION" == "install" ]]; then
+    if [[ "$MODE" == "dual" ]]; then
+      if [[ -z "$REPARTITION" ]]; then
+        read -rp "Repartition / shrink userdata for Windows? [Y/n] (default Y): " rp
+        [[ "${rp:-Y}" =~ ^[Nn]$ ]] && REPARTITION="no" || REPARTITION="yes"
+      fi
+      if [[ "$REPARTITION" == "yes" && -z "$WIN_GB" ]]; then
+        read -rp "Enter Windows partition size in GB (min 32, default 64): " WIN_GB
+        WIN_GB="${WIN_GB:-64}"
+      fi
     fi
-    if [[ "$REPARTITION" == "yes" && -z "$WIN_GB" ]]; then
-      read -rp "Enter Windows partition size in GB (min 32, default 64): " WIN_GB
-      WIN_GB="${WIN_GB:-64}"
+
+    if [[ -z "$WIN_USER" ]]; then
+      read -rp "Enter Windows username (default sheng): " WIN_USER
+      WIN_USER="${WIN_USER:-sheng}"
+    fi
+    if [[ -z "$WIN_PASS" ]]; then
+      read -rsp "Enter Windows password (leave empty for passwordless auto-logon): " WIN_PASS
+      echo ""
     fi
   fi
 
-  if [[ -z "$WIN_USER" ]]; then
-    read -rp "Enter Windows username (default sheng): " WIN_USER
-    WIN_USER="${WIN_USER:-sheng}"
-  fi
-  if [[ -z "$WIN_PASS" ]]; then
-    read -rsp "Enter Windows password (leave empty for passwordless auto-logon): " WIN_PASS
-    echo ""
-  fi
   if [[ -z "$ISO_PATH" ]]; then
+    if [[ "$ACTION" == "update-drivers" ]]; then
+      echo ""
+      echo "[INFO] ISO is only used to extract WinPE (boot.wim) for offline driver update;"
+      echo "       your existing Windows installation and personal files will NOT be formatted."
+    fi
     read -rp "Enter path to Windows 11 26H2 ARM64 ISO: " ISO_PATH
   fi
 fi
 
+ACTION="${ACTION:-install}"
+if [[ "$ACTION" != "install" && "$ACTION" != "update-drivers" ]]; then
+  echo "[ERROR] Invalid --action '$ACTION' (expected 'install' or 'update-drivers')."
+  exit 1
+fi
+RAM_GB="${RAM_GB:-8}"
+if [[ "$RAM_GB" != "8" && "$RAM_GB" != "12" ]]; then
+  echo "[ERROR] Invalid --ram '$RAM_GB' (expected '8' or '12')."
+  exit 1
+fi
+if [[ -z "$UEFI_IMG" ]]; then
+  if [[ "$RAM_GB" == "12" ]]; then
+    UEFI_IMG="$REPO_ROOT/dist/UEFI-sheng-12gb.img"
+  else
+    UEFI_IMG="$REPO_ROOT/dist/UEFI-sheng.img"
+  fi
+fi
 MODE="${MODE:-dual}"
-REPARTITION="${REPARTITION:-yes}"
+if [[ "$ACTION" == "update-drivers" ]]; then
+  REPARTITION="no"
+else
+  REPARTITION="${REPARTITION:-yes}"
+fi
 WIN_GB="${WIN_GB:-64}"
 WIN_USER="${WIN_USER:-sheng}"
 
-if [[ "$MODE" == "dual" && "$WIN_GB" -lt 32 ]]; then
+if [[ "$ACTION" == "install" && "$MODE" == "dual" && "$WIN_GB" -lt 32 ]]; then
   echo "[ERROR] Windows partition size must be at least 32 GB (got ${WIN_GB} GB)."
   exit 1
 fi
 
 echo ""
 echo "Configuration Summary:"
+echo "  Action      : $ACTION"
+echo "  RAM / UEFI  : ${RAM_GB}GB ($(basename "$UEFI_IMG"))"
 echo "  Mode        : $MODE"
-[[ "$MODE" == "dual" ]] && echo "  Repartition : $REPARTITION (Windows = ${WIN_GB} GB, ESP = 300 MiB)"
-echo "  Username    : $WIN_USER"
-echo "  Password    : $([[ -z "$WIN_PASS" ]] && echo '<empty / auto-logon>' || echo '********')"
+if [[ "$ACTION" == "install" ]]; then
+  [[ "$MODE" == "dual" ]] && echo "  Repartition : $REPARTITION (Windows = ${WIN_GB} GB, ESP = 300 MiB)"
+  echo "  Username    : $WIN_USER"
+  echo "  Password    : $([[ -z "$WIN_PASS" ]] && echo '<empty / auto-logon>' || echo '********')"
+else
+  echo "  Data Safety : Existing Windows partition & Android userdata will NOT be formatted"
+fi
 echo "  ISO         : ${ISO_PATH:-<none>}"
 echo ""
 
+rm -rf "$WORK_DIR/payload"
 STAGE_IMG="$WORK_DIR/winstage.img"
 GEN_ARGS=(
   "$SCRIPT_DIR/generate_payload.py"
+  --action "$ACTION"
   --mode "$MODE"
   --win-gb "$WIN_GB"
   --username "$WIN_USER"
@@ -169,7 +249,7 @@ if [[ ! -f "$UEFI_IMG" ]]; then
   exit 1
 fi
 
-if [[ "$MODE" == "dual" && "$REPARTITION" == "yes" ]]; then
+if [[ "$ACTION" == "install" && "$MODE" == "dual" && "$REPARTITION" == "yes" ]]; then
   echo "[STEP 2/4] Updating LUN 0 Dual-Boot GPT via native Fastboot (0.25s, HyperOS 1/2/3 compatible)..."
   echo "  Protected partitions 1..28 (xbl/abl/persist/modemst/super) will NEVER be touched."
   UDATA_SZ="$(fastboot -s "$SERIAL" getvar partition-size:userdata 2>&1 | awk -F: '/partition-size:userdata/{gsub(/^[ \t]+|[ \t\r]+$/, "", $3); print $3; exit}')"
@@ -186,7 +266,7 @@ if [[ "$MODE" == "dual" && "$REPARTITION" == "yes" ]]; then
   done
   echo "[OK] Dual-Boot GPT active (winesp + winstage + win11 verified in Fastboot)!"
 else
-  echo "[STEP 2/4] Skipping GPT repartition (mode=$MODE, repartition=$REPARTITION)."
+  echo "[STEP 2/4] Skipping GPT repartition (action=$ACTION, mode=$MODE, repartition=$REPARTITION)."
 fi
 
 TARGET_STAGE_PART="winstage"
@@ -207,11 +287,18 @@ until fastboot -s "$SERIAL" getvar product 2>&1 | grep -q "product:"; do
   sleep 1
 done
 
-echo "[STEP 4/4] Booting WinSheng UEFI into unattended WinPE installer..."
-echo "  WinPE will automatically format target partitions, apply Windows 11 26H2,"
-echo "  inject all 12 signed SM8550 ARM64 drivers + UMDs + firmware, configure UEFI BCD,"
-echo "  and reboot directly into Windows 11 desktop!"
+if [[ "$ACTION" == "update-drivers" ]]; then
+  echo "[STEP 4/4] Booting WinSheng UEFI into unattended WinPE Driver Updater..."
+  echo "  WinPE will keep your existing Windows 11 installation & personal files intact,"
+  echo "  update all 12 signed SM8550 ARM64 drivers + UMDs + firmware + S4 Hibernate fix,"
+  echo "  restore UEFI Boot Manager, and reboot directly into Windows 11 desktop!"
+else
+  echo "[STEP 4/4] Booting WinSheng UEFI into unattended WinPE installer..."
+  echo "  WinPE will automatically format target partitions, apply Windows 11 26H2,"
+  echo "  inject all 12 signed SM8550 ARM64 drivers + UMDs + firmware, configure UEFI BCD,"
+  echo "  and reboot directly into Windows 11 desktop!"
+fi
 fastboot -s "$SERIAL" boot "$UEFI_IMG"
 echo ""
 echo "[OK] Handed off to WinPE! Do not disconnect power until Windows 11 desktop appears."
-echo "     Dual-Boot tip: reboot normally for Android, or run 'fastboot boot UEFI-sheng.img' for Windows 11."
+echo "     Dual-Boot tip: reboot normally for Android, or run 'fastboot boot $(basename "$UEFI_IMG")' for Windows 11."

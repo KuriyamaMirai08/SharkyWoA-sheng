@@ -272,6 +272,13 @@ if not errorlevel 1 (
     reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\Policies\\System" /v ConsentPromptBehaviorAdmin /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg unload HKLM\\OFF_SOFT >> "%LOG%" 2>&1
 )
+reg load HKLM\\OFF_SYS "W:\\Windows\\System32\\config\\SYSTEM" >> "%LOG%" 2>&1
+if not errorlevel 1 (
+    reg add "HKLM\\OFF_SYS\\ControlSet001\\Control\\Session Manager\\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
+    reg add "HKLM\\OFF_SYS\\ControlSet001\\Control\\Power" /v HibernateEnabled /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
+    reg add "HKLM\\OFF_SYS\\ControlSet001\\Control\\Power" /v HibernateEnabledDefault /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
+    reg unload HKLM\\OFF_SYS >> "%LOG%" 2>&1
+)
 
 echo [5/6] Configuring UEFI Boot Manager (bcdboot) on %ESP%...
 bcdboot W:\\Windows /s %ESP% /f UEFI >> "%LOG%" 2>&1
@@ -330,6 +337,211 @@ goto :eof
     return script.replace("\r\n", "\n").replace("\n", "\r\n")
 
 
+def generate_pe_update_drivers_cmd(
+    mode: str,
+    esp_part: int,
+    stage_part: int,
+    win_part: int,
+    cert_sha1: str = "",
+    cert_blob_hex: str = "",
+) -> str:
+    """Generate unattended WinPE offline driver-update script that updates all drivers,
+    firmware, 64/32-bit UMDs, and S4/Hibernate fixes WITHOUT wiping Windows or user data."""
+    mode_label = "DUAL-BOOT" if mode == "dual" else "SINGLE-BOOT"
+    esp_format_cmd = (
+        "  echo format fs=fat32 quick label=WINESP\n"
+        if mode == "dual"
+        else "  echo format fs=fat quick label=WINESP\n"
+    )
+    cert_reg_cmds = ""
+    if cert_sha1 and cert_blob_hex:
+        cert_reg_cmds = (
+            f'    reg add "HKLM\\OFF_SOFT\\Microsoft\\SystemCertificates\\ROOT\\Certificates\\{cert_sha1}" /v Blob /t REG_BINARY /d {cert_blob_hex} /f >> "%LOG%" 2>&1\n'
+            f'    reg add "HKLM\\OFF_SOFT\\Microsoft\\SystemCertificates\\TrustedPublisher\\Certificates\\{cert_sha1}" /v Blob /t REG_BINARY /d {cert_blob_hex} /f >> "%LOG%" 2>&1\n'
+        )
+    script = f"""@echo off
+setlocal EnableExtensions
+title WinSheng Unattended Driver Updater [{mode_label} - Data Preserved]
+echo ========================================================================
+echo   WinSheng Update All Drivers Only - Xiaomi Pad 6S Pro (SM8550 sheng)
+echo   Mode: {mode_label} (Existing Windows and personal files preserved!)
+echo   ESP=Part {esp_part}  Stage=Part {stage_part}  Windows=Part {win_part}
+echo ========================================================================
+
+set "UFS_DISK="
+for %%T in (1 2 3 4 5 6 7 8 9 10) do (
+    if not defined UFS_DISK (
+        echo list disk | diskpart > X:\\dp_disks.txt
+        for /f "tokens=1,2,4,5" %%A in (X:\\dp_disks.txt) do (
+            if /I "%%A"=="Disk" if /I "%%D"=="GB" if %%C GEQ 50 set "UFS_DISK=%%B"
+        )
+        if not defined UFS_DISK ping -n 3 127.0.0.1 >nul
+    )
+)
+if not defined UFS_DISK (
+    echo [FATAL] Could not safely detect UFS LUN0 above 50 GB. Aborting without changes!
+    type X:\\dp_disks.txt
+    ping -n 11 127.0.0.1 >nul
+    wpeutil reboot
+    goto :eof
+)
+echo [INFO] Detected UFS LUN0 as Disk %UFS_DISK%
+
+set "SRC="
+for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
+    if exist "%%D:\\WinShengPeDrivers.id" if exist "%%D:\\WinSheng\\drivers\\" set "SRC=%%D:"
+)
+if not defined SRC (
+    (
+      echo select disk %UFS_DISK%
+      echo select partition {stage_part}
+      echo set id=ebd0a0a2-b9e5-4433-87c0-68b6b72699c7 override
+      echo rescan
+      echo select disk %UFS_DISK%
+      echo select partition {stage_part}
+      echo assign letter=R
+    ) > X:\\dp_stage.txt
+    diskpart /s X:\\dp_stage.txt
+    ping -n 3 127.0.0.1 >nul
+    for %%D in (R C D E F G H I J K L M N O P Q S T U V W Y Z) do (
+        if exist "%%D:\\WinShengPeDrivers.id" if exist "%%D:\\WinSheng\\drivers\\" set "SRC=%%D:"
+    )
+)
+if not defined SRC goto :no_src
+set "LOG=%SRC%\\winsheng_pe_update_drivers.log"
+echo === WinSheng Update All Drivers Start (%TIME%) === > "%LOG%"
+echo MODE={mode} UFS_DISK=%UFS_DISK% SRC=%SRC% ESP_PART={esp_part} STAGE_PART={stage_part} WIN_PART={win_part} >> "%LOG%"
+
+set "WIN_DRV="
+for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
+    if /I not "%%D:"=="%SRC%" (
+        if exist "%%D:\\Windows\\System32\\config\\SYSTEM" if exist "%%D:\\Windows\\System32\\winload.efi" set "WIN_DRV=%%D:"
+    )
+)
+if not defined WIN_DRV (
+    echo [INFO] Assigning drive letter W: to existing Windows partition {win_part}... >> "%LOG%"
+    (
+      echo select disk %UFS_DISK%
+      echo select partition {win_part}
+      echo assign letter=W
+    ) > X:\\dp_win.txt
+    diskpart /s X:\\dp_win.txt >> "%LOG%" 2>&1
+    ping -n 3 127.0.0.1 >nul
+    if exist "W:\\Windows\\System32\\config\\SYSTEM" set "WIN_DRV=W:"
+)
+if not defined WIN_DRV goto :no_win
+echo [OK] Found existing Windows installation on %WIN_DRV% (will NOT format!)
+echo [OK] Found existing Windows installation on %WIN_DRV% >> "%LOG%"
+
+echo [1/6] Updating authentic sheng firmware, 64-bit/32-bit UMDs, and WinSheng tools...
+if exist "%SRC%\\WinSheng\\firmware\\" (
+    robocopy "%SRC%\\WinSheng\\firmware" "%WIN_DRV%\\Windows\\System32\\drivers" /e /r:1 /w:1 >> "%LOG%" 2>&1
+)
+if exist "%SRC%\\WinSheng\\umd\\" (
+    robocopy "%SRC%\\WinSheng\\umd" "%WIN_DRV%\\Windows\\System32" /e /r:1 /w:1 >> "%LOG%" 2>&1
+)
+if exist "%SRC%\\WinSheng\\umd_x86\\" (
+    robocopy "%SRC%\\WinSheng\\umd_x86" "%WIN_DRV%\\Windows\\SysWOW64" /e /r:1 /w:1 >> "%LOG%" 2>&1
+)
+del /f /q "%WIN_DRV%\\Windows\\System32\\d3d10umd.dll" "%WIN_DRV%\\Windows\\System32\\libglapi.dll" >> "%LOG%" 2>&1
+del /f /q "%WIN_DRV%\\Windows\\SysWOW64\\d3d10umd_x86.dll" "%WIN_DRV%\\Windows\\SysWOW64\\libglapi_x86.dll" "%WIN_DRV%\\Windows\\SysWOW64\\libglapi.dll" >> "%LOG%" 2>&1
+if exist "%SRC%\\WinSheng\\tools\\WinShengGptFix.exe" (
+    copy /Y "%SRC%\\WinSheng\\tools\\WinShengGptFix.exe" "%WIN_DRV%\\Windows\\System32\\WinShengGptFix.exe" >> "%LOG%" 2>&1
+)
+robocopy "%SRC%\\WinSheng" "%WIN_DRV%\\WinSheng" /e /r:1 /w:1 >> "%LOG%" 2>&1
+
+echo [2/6] Updating all signed modular SM8550 ARM64 drivers offline (DISM + DriverStore refresh)...
+mkdir "%WIN_DRV%\\WinSheng\\PeScratch" 2>nul
+dism /English /Image:%WIN_DRV%\\ /ScratchDir:"%WIN_DRV%\\WinSheng\\PeScratch" /Add-Driver /Driver:"%SRC%\\WinSheng\\drivers" /Recurse /ForceUnsigned >> "%LOG%" 2>&1
+for /D %%P in ("%SRC%\\WinSheng\\drivers\\*") do (
+    for %%I in ("%%~fP\\*.inf") do (
+        for /D %%R in ("%WIN_DRV%\\Windows\\System32\\DriverStore\\FileRepository\\%%~nI.inf_arm64_*") do (
+            echo   refreshing DriverStore %%~nxR from %%~nxP >> "%LOG%"
+            robocopy "%%~fP" "%%~fR" /r:1 /w:1 >> "%LOG%" 2>&1
+        )
+    )
+    for %%S in ("%%~fP\\*.sys") do (
+        if exist "%WIN_DRV%\\Windows\\System32\\drivers\\%%~nxS" (
+            copy /Y "%%~fS" "%WIN_DRV%\\Windows\\System32\\drivers\\%%~nxS" >> "%LOG%" 2>&1
+        )
+    )
+)
+
+echo [3/6] Updating offline Cert trust, Vulkan ICDs, S4 Hibernate fix, and RunOnce finalizer...
+reg load HKLM\\OFF_SOFT "%WIN_DRV%\\Windows\\System32\\config\\SOFTWARE" >> "%LOG%" 2>&1
+if not errorlevel 1 (
+{cert_reg_cmds}    reg add "HKLM\\OFF_SOFT\\Khronos\\Vulkan\\Drivers" /v "C:\\Windows\\System32\\freedreno_icd.aarch64.json" /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
+    reg add "HKLM\\OFF_SOFT\\WOW6432Node\\Khronos\\Vulkan\\Drivers" /v "C:\\Windows\\SysWOW64\\freedreno_icd.x86.json" /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
+    reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "!WinShengDriverUpdate" /t REG_SZ /d "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\WinSheng\\WinShengInit.ps1" /f >> "%LOG%" 2>&1
+    reg unload HKLM\\OFF_SOFT >> "%LOG%" 2>&1
+)
+reg load HKLM\\OFF_SYS "%WIN_DRV%\\Windows\\System32\\config\\SYSTEM" >> "%LOG%" 2>&1
+if not errorlevel 1 (
+    reg add "HKLM\\OFF_SYS\\ControlSet001\\Services\\partmgr\\Parameters" /v SanPolicy /t REG_DWORD /d 4 /f >> "%LOG%" 2>&1
+    reg add "HKLM\\OFF_SYS\\ControlSet001\\Control\\Session Manager\\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
+    reg add "HKLM\\OFF_SYS\\ControlSet001\\Control\\Power" /v HibernateEnabled /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
+    reg add "HKLM\\OFF_SYS\\ControlSet001\\Control\\Power" /v HibernateEnabledDefault /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
+    reg unload HKLM\\OFF_SYS >> "%LOG%" 2>&1
+)
+
+echo [4/6] Restoring clean Windows 11 UEFI Boot Manager on ESP (Part {esp_part})...
+(
+  echo select disk %UFS_DISK%
+  echo select partition {esp_part}
+  echo set id=c12a7328-f81f-11d2-ba4b-00a0c93ec93b override
+  echo rescan
+  echo select disk %UFS_DISK%
+  echo select partition {esp_part}
+{esp_format_cmd}  echo assign letter=S
+) > X:\\dp_esp.txt
+diskpart /s X:\\dp_esp.txt >> "%LOG%" 2>&1
+ping -n 2 127.0.0.1 >nul
+if exist "S:\\" (
+    if exist "%WIN_DRV%\\WinSheng\\esp_backup\\EFI" (
+        xcopy /E /I /H /Y "%WIN_DRV%\\WinSheng\\esp_backup\\EFI" "S:\\EFI" >> "%LOG%" 2>&1
+        echo [OK] Restored S:\\EFI from esp_backup >> "%LOG%"
+    ) else (
+        bcdboot "%WIN_DRV%\\Windows" /s S: /f UEFI >> "%LOG%" 2>&1
+    )
+    bcdedit /store S:\\EFI\\Microsoft\\Boot\\BCD /set {{default}} testsigning on >> "%LOG%" 2>&1
+    bcdedit /store S:\\EFI\\Microsoft\\Boot\\BCD /set {{default}} nointegritychecks on >> "%LOG%" 2>&1
+    bcdedit /store S:\\EFI\\Microsoft\\Boot\\BCD /set {{default}} recoveryenabled no >> "%LOG%" 2>&1
+    bcdedit /store S:\\EFI\\Microsoft\\Boot\\BCD /set {{default}} bootstatuspolicy ignoreallfailures >> "%LOG%" 2>&1
+    bcdedit /store S:\\EFI\\Microsoft\\Boot\\BCD /set {{bootmgr}} timeout 3 >> "%LOG%" 2>&1
+)
+
+echo [5/6] Disabling WinPE auto-boot, running GPT guard, and saving logs...
+del /F /Q "%SRC%\\WinShengPeDrivers.id" >> "%LOG%" 2>&1
+if exist "%SRC%\\efi\\boot\\bootaa64.efi" move /Y "%SRC%\\efi\\boot\\bootaa64.efi" "%SRC%\\efi\\boot\\WinShengPe.efi" >> "%LOG%" 2>&1
+if exist "%SRC%\\EFI\\Boot\\bootaa64.efi" move /Y "%SRC%\\EFI\\Boot\\bootaa64.efi" "%SRC%\\EFI\\Boot\\WinShengPe.efi" >> "%LOG%" 2>&1
+if exist X:\\Windows\\System32\\WinShengGptFix.exe X:\\Windows\\System32\\WinShengGptFix.exe >> "%LOG%" 2>&1
+if not exist "%WIN_DRV%\\WinSheng\\logs" mkdir "%WIN_DRV%\\WinSheng\\logs" 2>nul
+copy /Y "%LOG%" "%WIN_DRV%\\WinSheng\\logs\\pe_update_drivers.log" >nul 2>&1
+echo [6/6] All drivers updated cleanly! Rebooting into Windows 11 in 4s...
+echo === WinSheng Update All Drivers COMPLETE === >> "%LOG%"
+ping -n 5 127.0.0.1 >nul
+wpeutil reboot
+exit 0
+
+:no_src
+echo [ERROR] Could not locate driver update staging media!
+echo list volume | diskpart
+if exist X:\\Windows\\System32\\WinShengGptFix.exe X:\\Windows\\System32\\WinShengGptFix.exe
+ping -n 11 127.0.0.1 >nul
+wpeutil reboot
+goto :eof
+
+:no_win
+echo [ERROR] Could not locate an existing Windows installation! Nothing was formatted.
+echo list volume | diskpart >> "%LOG%" 2>&1
+if exist X:\\Windows\\System32\\WinShengGptFix.exe X:\\Windows\\System32\\WinShengGptFix.exe >> "%LOG%" 2>&1
+ping -n 11 127.0.0.1 >nul
+wpeutil reboot
+goto :eof
+"""
+    return script.replace("\r\n", "\n").replace("\n", "\r\n")
+
+
 def inject_winpe_scripts(boot_wim: Path, pe_cmd_path: Path, winpeshl_path: Path, gptfix_exe: Path | None = None) -> None:
     wimlib = shutil.which("wimlib-imagex")
     if not wimlib:
@@ -348,7 +560,7 @@ def inject_winpe_scripts(boot_wim: Path, pe_cmd_path: Path, winpeshl_path: Path,
         print(f"[OK] Injected WinShengPeInstall.cmd + winpeshl.ini + WinShengGptFix.exe into boot.wim index {idx}")
 
 
-def extract_and_split_iso(iso_path: Path, out_dir: Path) -> None:
+def extract_and_split_iso(iso_path: Path, out_dir: Path, winpe_only: bool = False) -> None:
     wimlib = shutil.which("wimlib-imagex")
     if not wimlib:
         raise FileNotFoundError("wimlib-imagex not found!")
@@ -408,6 +620,10 @@ def extract_and_split_iso(iso_path: Path, out_dir: Path) -> None:
             raise FileNotFoundError(f"Missing sources/boot.wim inside {iso_path}")
         shutil.copy2(iso_boot_wim, src_dir / "boot.wim")
         os.chmod(src_dir / "boot.wim", 0o644)
+
+        if winpe_only:
+            print("[OK] WinPE-only ISO extraction complete (skipped install.wim split for driver-only update).")
+            return
 
         # Split install.wim / install.esd into FAT32-safe 3500 MiB SWM files
         iso_install = mount_dir / "sources" / "install.wim"
@@ -558,6 +774,7 @@ def build_fat32_stage_image(payload_dir: Path, stage_img: Path, size_mb: int = 0
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate WinSheng unattended Windows 11 26H2 ARM64 installer payload")
+    ap.add_argument("--action", choices=["install", "update-drivers"], default="install", help="install (clean install) or update-drivers (preserve existing Windows & data)")
     ap.add_argument("--mode", choices=["dual", "single"], required=True, help="dual (preserve Android+userdata) or single")
     ap.add_argument("--win-gb", type=int, default=64, help="Windows partition size in GB (dual-boot mode)")
     ap.add_argument("--esp-part", type=int, default=0, help="GPT partition number for WINESP (0=auto: 30 dual / 27 single)")
@@ -581,10 +798,11 @@ def main() -> int:
     out_dir = args.out.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Generate unattend.xml
-    unattend_path = out_dir / "unattend.xml"
-    unattend_path.write_text(generate_unattend_xml(args.username, args.password), encoding="utf-8")
-    print(f"[OK] Generated {unattend_path} (user='{args.username}', password={'<empty>' if not args.password else '***'})")
+    # 1. Generate unattend.xml (only needed for fresh install)
+    if args.action == "install":
+        unattend_path = out_dir / "unattend.xml"
+        unattend_path.write_text(generate_unattend_xml(args.username, args.password), encoding="utf-8")
+        print(f"[OK] Generated {unattend_path} (user='{args.username}', password={'<empty>' if not args.password else '***'})")
 
     # 2. Discover canonical test-signing cert for offline ROOT + TrustedPublisher trust injection
     cert_sha1, cert_blob_hex = "", ""
@@ -595,14 +813,23 @@ def main() -> int:
 
     # 2b. Generate WinShengPeInstall.cmd & winpeshl.ini
     pe_cmd_path = out_dir / "WinShengPeInstall.cmd"
-    pe_cmd_path.write_bytes(
-        generate_pe_install_cmd(
-            args.mode, esp_part, stage_part, win_part, args.index, cert_sha1, cert_blob_hex
-        ).encode("ascii")
-    )
+    if args.action == "update-drivers":
+        pe_cmd_path.write_bytes(
+            generate_pe_update_drivers_cmd(
+                args.mode, esp_part, stage_part, win_part, cert_sha1, cert_blob_hex
+            ).encode("ascii")
+        )
+        (out_dir / "WinShengPeDrivers.id").write_text("update-drivers\n", encoding="ascii")
+        print(f"[OK] Generated {pe_cmd_path} (action=update-drivers, mode={args.mode}, ESP=part{esp_part}, STAGE=part{stage_part}, WIN=part{win_part})")
+    else:
+        pe_cmd_path.write_bytes(
+            generate_pe_install_cmd(
+                args.mode, esp_part, stage_part, win_part, args.index, cert_sha1, cert_blob_hex
+            ).encode("ascii")
+        )
+        print(f"[OK] Generated {pe_cmd_path} (action=install, mode={args.mode}, ESP=part{esp_part}, STAGE=part{stage_part}, WIN=part{win_part})")
     winpeshl_path = out_dir / "winpeshl.ini"
     winpeshl_path.write_bytes(b"[LaunchApps]\r\n%SYSTEMDRIVE%\\Windows\\System32\\cmd.exe, \"/c X:\\WinShengPeInstall.cmd\"\r\n")
-    print(f"[OK] Generated {pe_cmd_path} (mode={args.mode}, ESP=part{esp_part}, STAGE=part{stage_part}, WIN=part{win_part})")
 
     # 3. Copy WinSheng drivers, firmware, 64-bit & 32-bit x86 WOW64 UMDs, tools, and WinShengInit.ps1
     ws_dir = out_dir / "WinSheng"
@@ -623,11 +850,11 @@ def main() -> int:
         (ws_dir / "winsheng_e2e_stress.flag").write_text("1\n", encoding="ascii")
         print("[OK] Enabled unattended E2E stress soak flag (winsheng_e2e_stress.flag)")
 
-    # 4. Extract ISO + split SWM + inject WinPE scripts if ISO provided
+    # 4. Extract ISO (+ split SWM for clean install) + inject WinPE scripts if ISO provided
     if not args.skip_iso:
         if not args.iso or not args.iso.is_file():
             raise FileNotFoundError(f"Windows 11 26H2 ARM64 ISO not found: {args.iso}")
-        extract_and_split_iso(args.iso, out_dir)
+        extract_and_split_iso(args.iso, out_dir, winpe_only=(args.action == "update-drivers"))
         gptfix_exe = repo_root / "dist" / "tools" / "WinShengGptFix.exe"
         inject_winpe_scripts(out_dir / "sources" / "boot.wim", pe_cmd_path, winpeshl_path, gptfix_exe)
 
