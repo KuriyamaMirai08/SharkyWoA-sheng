@@ -1,6 +1,6 @@
 # SharkyWoA-sheng — Windows 11 26H2 ARM64 for Xiaomi Pad 6S Pro 12.4 (`sheng`, SM8550)
 
-Modular open-source UEFI (**Sharky Boot Menu**), ACPI, signed ARM64 kernel drivers, native GPU/Video UMDs, and a **one-click Dual-Boot / Single-Boot Windows 11 26H2 ARM64 installer** (`.sh` for macOS/Linux & `.bat` for Windows) for the Xiaomi Pad 6S Pro 12.4 (`sheng`, Qualcomm SM8550 / Adreno 740).
+Modular open-source UEFI (**Sharky Boot Menu**), ACPI, signed ARM64 kernel drivers, native GPU/Video UMDs, and a **one-click Dual-Boot / Single-Boot Windows 11 26H2 ARM64 installer** (`.sh` for macOS/Linux) for the Xiaomi Pad 6S Pro 12.4 (`sheng`, Qualcomm SM8550 / Adreno 740).
 
 > **Only prerequisite:** bring your own **Windows 11 26H2 ARM64 ISO**.
 
@@ -17,16 +17,9 @@ git clone --recurse-submodules https://github.com/SharkyWoA/SharkyWoA-sheng.git
 
 ## One-Click Installer (Dual-Boot or Single-Boot)
 
-> [!WARNING]
-> **Windows Host Installer (`installer\install.bat`) Untested:** `installer\install.bat` has **not** been tested on a real Windows host because the author does not own a Windows PC. Please prefer `./installer/install.sh` on macOS or Linux (fully verified). / 由于作者没有 Windows 设备，`installer\install.bat` 尚未经过实机测试，建议优先在 macOS / Linux 下使用 `./installer/install.sh`。
-
-- **macOS / Linux (Verified)**:
+- **macOS / Linux**:
   ```bash
   ./installer/install.sh
-  ```
-- **Windows (Run as Administrator, ⚠️ Untested)**:
-  ```bat
-  installer\install.bat
   ```
 
 The interactive installer prompts for:
