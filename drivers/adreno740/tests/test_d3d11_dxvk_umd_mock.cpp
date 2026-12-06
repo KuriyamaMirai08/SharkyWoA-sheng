@@ -293,9 +293,10 @@ static void test_video_subobject_and_ddi_state_machine(void) {
         D3D11_1DDI_VIDEO_DECODER_CONFIG cfg;
         memset(&cfg, 0, sizeof(cfg));
         vf.pfnGetVideoDecoderConfig(hDev, &dec_desc, 0u, &cfg);
-        const A740VideoProfileInfo *pinfo = a740_d11_video_profile_info(&g);
-        CHECK(pinfo != NULL);
-        UINT exp_raw = (pinfo->codec == A740_IRIS_CODEC_VP9 || pinfo->codec == A740_IRIS_CODEC_AV1) ? 1u : 2u;
+        uint32_t codec = 0xFFFFFFFFu;
+        bool allow10 = false;
+        CHECK(a740_d11_video_profile_to_codec(&g, &codec, &allow10));
+        UINT exp_raw = (codec == A740_IRIS_CODEC_VP9 || codec == A740_IRIS_CODEC_AV1) ? 1u : 2u;
         CHECK(cfg.ConfigBitstreamRaw == exp_raw);
         CHECK(memcmp(&cfg.guidConfigBitstreamEncryption, &kA740DxvaNoEncrypt, sizeof(GUID)) == 0);
     }
