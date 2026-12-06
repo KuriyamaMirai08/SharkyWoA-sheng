@@ -166,6 +166,27 @@ foreach ($sub in (Get-ChildItem $netClass -ErrorAction SilentlyContinue)) {
         New-ItemProperty -Path $sub.PSPath -Name 'SlpmEventEnable'           -PropertyType DWord  -Value 0      -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'DisableSocRetention'       -PropertyType DWord  -Value 1      -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'qdssTraceEnable'           -PropertyType DWord  -Value 0      -Force | Out-Null
+        # Rekey / idle-sleep / EAPOL CurrentAddress desync hardening:
+        # Disable Qualcomm QPower deep sleep & 6x/10x modulated DTIM skipping so the STA never sleeps
+        # through AP GTK/PTK rekeys, send keepalives every 15s, disable 802.11r FT IE mismatch, and
+        # assign one deterministic locally-administered MAC if NetworkAddress is unset so Recovery/roam
+        # never churns random 00:03:7F:12:xx:xx MACs or desyncs MPFilterMSDU CurrentAddress.
+        New-ItemProperty -Path $sub.PSPath -Name 'psQpower'                  -PropertyType DWord  -Value 0      -Force | Out-Null
+        New-ItemProperty -Path $sub.PSPath -Name 'gMaxLIModulatedDTIM'       -PropertyType DWord  -Value 1      -Force | Out-Null
+        New-ItemProperty -Path $sub.PSPath -Name 'gOlMaxLIModulatedDTIM'     -PropertyType DWord  -Value 1      -Force | Out-Null
+        New-ItemProperty -Path $sub.PSPath -Name 'enableMacRandom'           -PropertyType DWord  -Value 0      -Force | Out-Null
+        New-ItemProperty -Path $sub.PSPath -Name 'ftEnable'                  -PropertyType DWord  -Value 0      -Force | Out-Null
+        New-ItemProperty -Path $sub.PSPath -Name 'keepAliveInterval'         -PropertyType DWord  -Value 15     -Force | Out-Null
+        $curMac = [string]$props.NetworkAddress
+        if ([string]::IsNullOrWhiteSpace($curMac) -or ($curMac -notmatch '^[0-9A-Fa-f]{12}$')) {
+            $mg = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name 'MachineGuid' -ErrorAction SilentlyContinue).MachineGuid
+            if (-not $mg) { $mg = 'WinSheng-WCN7850' }
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("WinShengMac:$mg"))
+            $sha.Dispose()
+            $curMac = ('025348{0:X2}{1:X2}{2:X2}' -f $hashBytes[0], $hashBytes[1], $hashBytes[2])
+            New-ItemProperty -Path $sub.PSPath -Name 'NetworkAddress'        -PropertyType String -Value $curMac -Force | Out-Null
+        }
 
         # Keep coherent DMA rings in 32-bit Bank 0 (<4 GiB, matching Linux ath12k dma_set_coherent_mask(32))
         New-ItemProperty -Path $sub.PSPath -Name 'DmaAddressWidth'           -PropertyType DWord  -Value 35     -Force | Out-Null
@@ -185,7 +206,7 @@ foreach ($sub in (Get-ChildItem $netClass -ErrorAction SilentlyContinue)) {
         # Clear any v1.1.10-pre MloSupportLinkNum=1 override so Wi-Fi 7 MLO uses driver default (2)
         Remove-ItemProperty -Path $sub.PSPath -Name 'MloSupportLinkNum' -ErrorAction SilentlyContinue
 
-        Log ("[OK] NIC Class hardened: {0} ({1}: DMA=35b MapReg=64 RxBudget=4096 PCIEPolicy=1 RecoveryPolicy=3 S0Idle=0 S0D3Cold=0 NoRet=1 RSC=0 LSO=0 RSS=1/Q4/CPU4+ Mode=0/11be AutoReboot=1)" -f $sub.PSChildName, $props.DriverDesc)
+        Log ("[OK] NIC Class hardened: {0} ({1}: DMA=35b MapReg=64 RxBudget=4096 PCIEPolicy=1 RecoveryPolicy=3 S0Idle=0 S0D3Cold=0 QPower=0 ModDTIM=1 FT=0 KeepAlive=15 MAC={2} NoRet=1 RSC=0 LSO=0 RSS=1/Q4/CPU4+ Mode=0/11be AutoReboot=1)" -f $sub.PSChildName, $props.DriverDesc, $curMac)
     }
 }
 
