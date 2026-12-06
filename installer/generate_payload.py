@@ -160,9 +160,17 @@ echo ========================================================================
 set "UFS_DISK="
 for %%T in (1 2 3 4 5 6 7 8 9 10) do (
     if not defined UFS_DISK (
+        if exist X:\\Windows\\System32\\WinShengGptFix.exe (
+            for /f "usebackq tokens=1" %%I in (`X:\\Windows\\System32\\WinShengGptFix.exe --find-lun0 2^>nul`) do (
+                set "UFS_DISK=%%I"
+            )
+        )
+    )
+    if not defined UFS_DISK (
         echo list disk | diskpart > X:\\dp_disks.txt
         for /f "tokens=1,2,4,5" %%A in (X:\\dp_disks.txt) do (
             if /I "%%D"=="GB" if %%C GEQ 50 if not "%%B"=="###" set "UFS_DISK=%%B"
+            if /I "%%D"=="TB" if not "%%B"=="###" set "UFS_DISK=%%B"
         )
         if not defined UFS_DISK ping -n 3 127.0.0.1 >nul
     )
@@ -210,7 +218,7 @@ echo [OK] Found installer media on %SRC%
 set "LOG=%SRC%\\winsheng_pe_install.log"
 echo === WinSheng PE Install Start (%TIME%) === > "%LOG%"
 echo MODE={mode} UFS_DISK=%UFS_DISK% SRC=%SRC% ESP_PART={esp_part} STAGE_PART={stage_part} WIN_PART={win_part} >> "%LOG%"
-type X:\\dp_disks.txt >> "%LOG%" 2>&1
+if exist X:\\dp_disks.txt type X:\\dp_disks.txt >> "%LOG%" 2>&1
 
 echo [0/6] Formatting Disk %UFS_DISK% Part {win_part} (WIN11 NTFS) and Part {esp_part} (WINESP FAT32)...
 (
@@ -356,9 +364,11 @@ def generate_pe_update_drivers_cmd(
     cert_sha1: str = "",
     cert_blob_hex: str = "",
 ) -> str:
-    """Generate unattended WinPE offline driver-update script that updates all drivers,
-    firmware, 64/32-bit UMDs, and S4/Hibernate fixes WITHOUT wiping Windows or user data."""
+    """Generate unattended WinPE offline driver+UEFI update script that updates all drivers,
+    firmware, 64/32-bit UMDs, S4/Hibernate fixes, and existing UEFI boot slot in-place
+    WITHOUT wiping Windows, user data, or HyperOS."""
     mode_label = "DUAL-BOOT" if mode == "dual" else "SINGLE-BOOT"
+    single_uefi_flag = " --single" if mode == "single" else ""
     esp_format_cmd = (
         "  echo format fs=fat32 quick label=WINESP\n"
         if mode == "dual"
@@ -372,19 +382,27 @@ def generate_pe_update_drivers_cmd(
         )
     script = f"""@echo off
 setlocal EnableExtensions
-title WinSheng Unattended Driver Updater [{mode_label} - Data Preserved]
+title WinSheng Unattended Driver + UEFI Updater [{mode_label} - Data Preserved]
 echo ========================================================================
-echo   WinSheng Update All Drivers Only - Xiaomi Pad 6S Pro (SM8550 sheng)
-echo   Mode: {mode_label} (Existing Windows and personal files preserved!)
+echo   WinSheng Update All Drivers + UEFI - Xiaomi Pad 6S Pro (SM8550 sheng)
+echo   Mode: {mode_label} (Existing Windows, personal files & HyperOS preserved!)
 echo   ESP=Part {esp_part}  Stage=Part {stage_part}  Windows=Part {win_part}
 echo ========================================================================
 
 set "UFS_DISK="
 for %%T in (1 2 3 4 5 6 7 8 9 10) do (
     if not defined UFS_DISK (
+        if exist X:\\Windows\\System32\\WinShengGptFix.exe (
+            for /f "usebackq tokens=1" %%I in (`X:\\Windows\\System32\\WinShengGptFix.exe --find-lun0 2^>nul`) do (
+                set "UFS_DISK=%%I"
+            )
+        )
+    )
+    if not defined UFS_DISK (
         echo list disk | diskpart > X:\\dp_disks.txt
         for /f "tokens=1,2,4,5" %%A in (X:\\dp_disks.txt) do (
             if /I "%%D"=="GB" if %%C GEQ 50 if not "%%B"=="###" set "UFS_DISK=%%B"
+            if /I "%%D"=="TB" if not "%%B"=="###" set "UFS_DISK=%%B"
         )
         if not defined UFS_DISK ping -n 3 127.0.0.1 >nul
     )
@@ -444,7 +462,7 @@ if not defined WIN_DRV goto :no_win
 echo [OK] Found existing Windows installation on %WIN_DRV% (will NOT format!)
 echo [OK] Found existing Windows installation on %WIN_DRV% >> "%LOG%"
 
-echo [1/6] Updating authentic sheng firmware, 64-bit/32-bit UMDs, and WinSheng tools...
+echo [1/7] Updating authentic sheng firmware, 64-bit/32-bit UMDs, and WinSheng tools...
 if exist "%SRC%\\WinSheng\\firmware\\" (
     robocopy "%SRC%\\WinSheng\\firmware" "%WIN_DRV%\\Windows\\System32\\drivers" /e /r:1 /w:1 >> "%LOG%" 2>&1
 )
@@ -461,7 +479,7 @@ if exist "%SRC%\\WinSheng\\tools\\WinShengGptFix.exe" (
 )
 robocopy "%SRC%\\WinSheng" "%WIN_DRV%\\WinSheng" /e /r:1 /w:1 >> "%LOG%" 2>&1
 
-echo [2/6] Updating all signed modular SM8550 ARM64 drivers offline (DISM + DriverStore refresh)...
+echo [2/7] Updating all signed modular SM8550 ARM64 drivers offline (DISM + DriverStore refresh)...
 mkdir "%WIN_DRV%\\WinSheng\\PeScratch" 2>nul
 dism /English /Image:%WIN_DRV%\\ /ScratchDir:"%WIN_DRV%\\WinSheng\\PeScratch" /Add-Driver /Driver:"%SRC%\\WinSheng\\drivers" /Recurse /ForceUnsigned >> "%LOG%" 2>&1
 for /D %%P in ("%SRC%\\WinSheng\\drivers\\*") do (
@@ -478,7 +496,7 @@ for /D %%P in ("%SRC%\\WinSheng\\drivers\\*") do (
     )
 )
 
-echo [3/6] Updating offline Cert trust, Vulkan ICDs, S4 Hibernate fix, and RunOnce finalizer...
+echo [3/7] Updating offline Cert trust, Vulkan ICDs, S4 Hibernate fix, and RunOnce finalizer...
 reg load HKLM\\OFF_SOFT "%WIN_DRV%\\Windows\\System32\\config\\SOFTWARE" >> "%LOG%" 2>&1
 if not errorlevel 1 (
 {cert_reg_cmds}    reg add "HKLM\\OFF_SOFT\\Khronos\\Vulkan\\Drivers" /v "C:\\Windows\\System32\\freedreno_icd.aarch64.json" /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
@@ -495,7 +513,7 @@ if not errorlevel 1 (
     reg unload HKLM\\OFF_SYS >> "%LOG%" 2>&1
 )
 
-echo [4/6] Restoring clean Windows 11 UEFI Boot Manager on ESP (Part {esp_part})...
+echo [4/7] Restoring clean Windows 11 UEFI Boot Manager on ESP (Part {esp_part})...
 (
   echo select disk %UFS_DISK%
   echo select partition {esp_part}
@@ -534,15 +552,20 @@ if exist "S:\\" (
     bcdedit /store S:\\EFI\\Microsoft\\Boot\\BCD /set {{bootmgr}} timeout 3 >> "%LOG%" 2>&1
 )
 
-echo [5/6] Disabling WinPE auto-boot, running GPT guard, and saving logs...
+echo [5/7] Updating existing UEFI boot slot in-place (auto-detecting boot_a/boot_b, preserving HyperOS)...
+if exist "%SRC%\\WinSheng\\UEFI-update.img" if exist X:\\Windows\\System32\\WinShengUefiFlash.exe (
+    X:\\Windows\\System32\\WinShengUefiFlash.exe "%SRC%\\WinSheng\\UEFI-update.img"{single_uefi_flag} >> "%LOG%" 2>&1
+)
+
+echo [6/7] Disabling WinPE auto-boot, running GPT guard, and saving logs...
 del /F /Q "%SRC%\\WinShengPeDrivers.id" >> "%LOG%" 2>&1
 if exist "%SRC%\\efi\\boot\\bootaa64.efi" move /Y "%SRC%\\efi\\boot\\bootaa64.efi" "%SRC%\\efi\\boot\\WinShengPe.efi" >> "%LOG%" 2>&1
 if exist "%SRC%\\EFI\\Boot\\bootaa64.efi" move /Y "%SRC%\\EFI\\Boot\\bootaa64.efi" "%SRC%\\EFI\\Boot\\WinShengPe.efi" >> "%LOG%" 2>&1
 if exist X:\\Windows\\System32\\WinShengGptFix.exe X:\\Windows\\System32\\WinShengGptFix.exe >> "%LOG%" 2>&1
 if not exist "%WIN_DRV%\\WinSheng\\logs" mkdir "%WIN_DRV%\\WinSheng\\logs" 2>nul
 copy /Y "%LOG%" "%WIN_DRV%\\WinSheng\\logs\\pe_update_drivers.log" >nul 2>&1
-echo [6/6] All drivers updated cleanly! Rebooting into Windows 11 in 4s...
-echo === WinSheng Update All Drivers COMPLETE === >> "%LOG%"
+echo [7/7] All drivers + UEFI updated cleanly! Rebooting into Windows 11 in 4s...
+echo === WinSheng Update All Drivers + UEFI COMPLETE === >> "%LOG%"
 ping -n 5 127.0.0.1 >nul
 wpeutil reboot
 exit 0
@@ -566,7 +589,13 @@ goto :eof
     return script.replace("\r\n", "\n").replace("\n", "\r\n")
 
 
-def inject_winpe_scripts(boot_wim: Path, pe_cmd_path: Path, winpeshl_path: Path, gptfix_exe: Path | None = None) -> None:
+def inject_winpe_scripts(
+    boot_wim: Path,
+    pe_cmd_path: Path,
+    winpeshl_path: Path,
+    gptfix_exe: Path | None = None,
+    uefiflash_exe: Path | None = None,
+) -> None:
     wimlib = shutil.which("wimlib-imagex")
     if not wimlib:
         raise FileNotFoundError("wimlib-imagex not found! Install via 'brew install wimlib' (macOS) or 'apt install wimtools' (Linux).")
@@ -578,10 +607,15 @@ def inject_winpe_scripts(boot_wim: Path, pe_cmd_path: Path, winpeshl_path: Path,
             f"add {pe_cmd_path} /WinShengPeInstall.cmd\n"
             f"add {winpeshl_path} /Windows/System32/winpeshl.ini\n"
         )
+        injected = ["WinShengPeInstall.cmd", "winpeshl.ini"]
         if gptfix_exe and gptfix_exe.is_file():
             cmds += f"add {gptfix_exe} /Windows/System32/WinShengGptFix.exe\n"
+            injected.append("WinShengGptFix.exe")
+        if uefiflash_exe and uefiflash_exe.is_file():
+            cmds += f"add {uefiflash_exe} /Windows/System32/WinShengUefiFlash.exe\n"
+            injected.append("WinShengUefiFlash.exe")
         subprocess.run([wimlib, "update", str(boot_wim), str(idx)], input=cmds, text=True, check=True)
-        print(f"[OK] Injected WinShengPeInstall.cmd + winpeshl.ini + WinShengGptFix.exe into boot.wim index {idx}")
+        print(f"[OK] Injected {' + '.join(injected)} into boot.wim index {idx}")
 
 
 def extract_and_split_iso(iso_path: Path, out_dir: Path, winpe_only: bool = False) -> None:
@@ -794,6 +828,7 @@ def main() -> int:
     ap.add_argument("--password", default="", help="Windows password (empty allowed for auto-logon)")
     ap.add_argument("--index", type=int, default=3, help="WIM image index (default 3 = Windows 11 Pro)")
     ap.add_argument("--iso", type=Path, default=None, help="Path to Windows 11 26H2 ARM64 ISO")
+    ap.add_argument("--uefi-img", type=Path, default=None, help="Optional UEFI image to bundle for safe in-place UEFI boot slot update inside WinPE")
     ap.add_argument("--out", type=Path, required=True, help="Output payload directory")
     ap.add_argument("--skip-iso", action="store_true", help="Only generate scripts/unattend/driver bundle (dry-run or pre-extracted ISO)")
     ap.add_argument("--build-stage-img", type=Path, default=None, help="Optional path to build FAT32 winstage.img for fastboot flash")
@@ -855,6 +890,11 @@ def main() -> int:
         if src_sub.is_dir():
             shutil.copytree(src_sub, ws_dir / sub, dirs_exist_ok=True, ignore=_ignore_macos_junk)
             print(f"[OK] Bundled {sub}/ from {src_sub}")
+    if args.action == "update-drivers" and args.uefi_img:
+        if not args.uefi_img.is_file():
+            raise FileNotFoundError(f"UEFI image not found: {args.uefi_img}")
+        shutil.copy2(args.uefi_img, ws_dir / "UEFI-update.img")
+        print(f"[OK] Bundled UEFI-update.img from {args.uefi_img} (in-place UEFI slot update enabled)")
     stress_ps1 = repo_root / "scripts" / "WinShengStress.ps1"
     if stress_ps1.is_file():
         shutil.copy2(stress_ps1, ws_dir / "WinShengStress.ps1")
@@ -869,7 +909,14 @@ def main() -> int:
             raise FileNotFoundError(f"Windows 11 26H2 ARM64 ISO not found: {args.iso}")
         extract_and_split_iso(args.iso, out_dir, winpe_only=(args.action == "update-drivers"))
         gptfix_exe = repo_root / "dist" / "tools" / "WinShengGptFix.exe"
-        inject_winpe_scripts(out_dir / "sources" / "boot.wim", pe_cmd_path, winpeshl_path, gptfix_exe)
+        uefiflash_exe = repo_root / "dist" / "tools" / "WinShengUefiFlash.exe"
+        inject_winpe_scripts(
+            out_dir / "sources" / "boot.wim",
+            pe_cmd_path,
+            winpeshl_path,
+            gptfix_exe,
+            uefiflash_exe if args.action == "update-drivers" else None,
+        )
 
     if args.build_stage_img:
         build_fat32_stage_image(out_dir, args.build_stage_img.resolve(), args.stage_mb)

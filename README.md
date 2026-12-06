@@ -30,9 +30,9 @@ The interactive installer first prompts you to choose an operation:
    - **Dual-Boot**: preserves Android / HyperOS (`super`, shrunk `userdata`, stock `boot_a`/`boot_b`), native Fastboot `partition:0` GPT generation, custom Windows partition size (GB), and **Sharky Boot Menu** dual-boot selection.
    - **Single-Boot**: installs full-disk Windows 11 on `userdata` + `rescue` ESP.
    - Configures Windows username/password, extracts & splits `install.wim` into FAT32-safe `.swm` chunks, injects WinPE automation + `WinShengGptFix` + `WinShengRebootFastboot` + all 12 signed drivers/UMDs/firmware + S4 Hibernate fix, and installs Windows 11 26H2 unattended.
-2. **仅更新所有驱动 / Update All Drivers Only** (`./installer/install.sh --update-drivers`):
-   - Preserves your existing Windows 11 installation, user data, and Android partitions (no repartitioning, no formatting `WIN11`, no `install.wim` extraction).
-   - Boots a lightweight WinPE image (~650 MiB) to update all 12 signed SM8550 ARM64 drivers, Mesa/DXVK/vkd3d UMDs, ADSP/GPU/Wi-Fi firmware, trust certificates, and S4 Hibernate/power configuration offline, then reboots cleanly back into Windows 11.
+2. **更新所有驱动 + UEFI / Update All Drivers + UEFI** (`./installer/install.sh --update-drivers`):
+   - Preserves your existing Windows 11 installation, user data, and Android/HyperOS partitions (no repartitioning, no formatting `WIN11`, no `install.wim` extraction).
+   - Boots a lightweight WinPE image (~1.4 GiB 4K-sector FAT32) to update all 12 signed SM8550 ARM64 drivers, Mesa/DXVK/vkd3d UMDs, ADSP/GPU/Wi-Fi firmware, trust certificates, and S4 Hibernate/power configuration offline, **automatically detects your existing UEFI boot slot (`boot_a`/`boot_b`) and updates UEFI in-place with 100% readback verification without ever touching HyperOS**, then reboots cleanly back into Windows 11.
 
 ## Multi-Repository Architecture (`components.toml`)
 

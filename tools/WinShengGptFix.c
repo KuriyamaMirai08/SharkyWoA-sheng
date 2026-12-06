@@ -53,6 +53,7 @@ __declspec(dllimport) BOOL __stdcall FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) BOOL __stdcall CloseHandle(HANDLE hObject);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
 __declspec(dllimport) DWORD __stdcall GetLastError(void);
+__declspec(dllimport) const WCHAR * __stdcall GetCommandLineW(void);
 __declspec(dllimport) void __stdcall ExitProcess(DWORD uExitCode);
 
 static HANDLE g_stdout = INVALID_HANDLE_VALUE;
@@ -216,8 +217,60 @@ static int check_and_fix_drive(uint32_t idx) {
     return 0;
 }
 
+static int cmdline_has_flag(const WCHAR *cmd, const char *flag) {
+    for (int i = 0; cmd[i]; i++) {
+        int j = 0;
+        while (flag[j] && cmd[i + j] == (WCHAR)(uint8_t)flag[j]) j++;
+        if (flag[j] == 0) {
+            WCHAR next = cmd[i + j];
+            if (next == 0 || next == L' ' || next == L'\t' || next == L'"') return 1;
+        }
+    }
+    return 0;
+}
+
+static int find_lun0_disk_index(void) {
+    /* Locate UFS LUN 0 (4K-sector GPT disk with LastUsableLBA >= 50 GiB = 13107200 sectors).
+     * 100% locale-independent (no dependency on diskpart localized text or GB/TB units). */
+    for (uint32_t idx = 0; idx < 8; idx++) {
+        WCHAR path[32];
+        const char *prefix = "\\\\.\\PhysicalDrive";
+        int pos = 0;
+        while (prefix[pos]) { path[pos] = (WCHAR)prefix[pos]; pos++; }
+        path[pos++] = (WCHAR)('0' + idx);
+        path[pos] = 0;
+
+        HANDLE h = CreateFileW(
+            path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            (void *)0, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, (void *)0);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        DWORD got = 0;
+        int ok = (ReadFile(h, g_buf, 2 * 4096, &got, (void *)0) && got >= 2 * 4096);
+        CloseHandle(h);
+        if (!ok) continue;
+        const uint8_t *hdr = g_buf + 4096;
+        if (hdr[0] != 'E' || hdr[1] != 'F' || hdr[2] != 'I' || hdr[3] != ' ' ||
+            hdr[4] != 'P' || hdr[5] != 'A' || hdr[6] != 'R' || hdr[7] != 'T') continue;
+        uint64_t last_usable = rd64(hdr + 48);
+        /* 50 GiB in 4096-byte sectors = 50 * 1024 * 1024 * 1024 / 4096 = 13107200 */
+        if (last_usable >= 13107200ULL) {
+            return (int)idx;
+        }
+    }
+    return -1;
+}
+
 void mainCRTStartup(void) {
     g_stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (cmdline_has_flag(GetCommandLineW(), "--find-lun0")) {
+        int idx = find_lun0_disk_index();
+        if (idx >= 0) {
+            print_u64((uint64_t)idx);
+            print_str("\r\n");
+            ExitProcess(0U);
+        }
+        ExitProcess(1U);
+    }
     print_str("=== WinShengGptFix: Protecting SM8550 UFS 4K Primary GPT (LUN 0..7) ===\r\n");
     int fixed = 0, errs = 0;
     for (uint32_t i = 0; i < 8; i++) {

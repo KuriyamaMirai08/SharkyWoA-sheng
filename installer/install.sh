@@ -35,8 +35,8 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
   --action install|update-drivers
-                            Action: fresh install or update all drivers only (default: interactive prompt)
-  --update-drivers          Shorthand for --action update-drivers
+                            Action: fresh install or update all drivers + UEFI (default: interactive prompt)
+  --update-drivers          Shorthand for --action update-drivers (update all drivers + UEFI)
   --ram 8|12                Tablet RAM variant: 8GB or 12GB (selects UEFI memory map, default: interactive prompt)
   --mode dual|single        Layout mode (default: interactive prompt)
   --win-gb <GB>             Windows partition size in GB for dual-boot fresh install (default: 64)
@@ -47,7 +47,10 @@ Usage: ./install.sh [options]
   --download-iso            Automatically download official en-US Windows 11 ARM64 ISO from Microsoft CDN
   --index <N>               WIM edition index for fresh install (default: 3 = Windows 11 Pro)
   --uefi <path/to/uefi.img> Override UEFI image (default: dist/UEFI-sheng.img or dist/UEFI-sheng-12gb.img)
-  --flash-uefi yes|no       Flash UEFI to inactive boot slot & switch active slot (yes), or temporary fastboot boot only (no, default)
+  --flash-uefi auto|yes|no  UEFI flash mode:
+                              auto = (default for update-drivers) auto-detect & update existing UEFI slot in-place inside WinPE (NEVER overwrites HyperOS)
+                              yes  = first-time flash UEFI to inactive boot slot & switch active
+                              no   = (default for install) temporary fastboot boot only
   --non-interactive         Do not prompt (use CLI flags / defaults)
   --dry-run                 Generate payload only, do not touch tablet
 EOF
@@ -113,8 +116,8 @@ if [[ "$NON_INTERACTIVE" == "0" ]]; then
     echo "Select operation / 请选择操作:"
     echo "  1) 全新安装 / Fresh Install"
     echo "     (Install Windows 11 26H2 ARM64 + all signed SM8550 drivers & UMDs)"
-    echo "  2) 仅更新所有驱动 / Update All Drivers Only"
-    echo "     (Keep existing Windows 11 & personal data, update all drivers/UMDs/firmware)"
+    echo "  2) 更新所有驱动 + UEFI / Update All Drivers + UEFI"
+    echo "     (Keep existing Windows 11 & personal data, update all drivers/UMDs/firmware + in-place UEFI update)"
     read -rp "Enter choice [1/2] (default 1): " action_choice
     case "${action_choice:-1}" in
       1) ACTION="install" ;;
@@ -179,15 +182,29 @@ if [[ "$NON_INTERACTIVE" == "0" ]]; then
 
   if [[ -z "$FLASH_UEFI" ]]; then
     echo ""
-    echo "Select UEFI boot method / 请选择 UEFI 启动方式:"
-    echo "  1) 临时启动 / Temporary fastboot boot (默认推荐，不修改 boot 分区)"
-    echo "  2) 刷入非活跃 boot 槽位并切换 / Flash to inactive boot slot & set active (保留原厂 HyperOS 在原槽位，开机直出 Sharky Boot Menu)"
-    read -rp "Enter choice [1/2] (default 1): " flash_uefi_choice
-    case "${flash_uefi_choice:-1}" in
-      1) FLASH_UEFI="no" ;;
-      2) FLASH_UEFI="yes" ;;
-      *) echo "[ERROR] Invalid choice"; exit 1 ;;
-    esac
+    if [[ "$ACTION" == "update-drivers" ]]; then
+      echo "Select UEFI update method / 请选择 UEFI 更新方式:"
+      echo "  1) 自动原地更新已有 UEFI 槽位 / Auto in-place UEFI update (默认推荐：WinPE 内自动识别 boot_a/boot_b 并原地重刷 UEFI，绝不覆盖 HyperOS；未刷过 UEFI 则保持临时引导)"
+      echo "  2) 首次刷入非活跃 boot 槽位并切换 / First-time flash to inactive boot slot & set active (仅限此前从未刷过 UEFI、且当前 Fastboot 槽位为 HyperOS 时)"
+      echo "  3) 仅临时启动，不修改任何 boot 分区 / Temporary fastboot boot only"
+      read -rp "Enter choice [1/2/3] (default 1): " flash_uefi_choice
+      case "${flash_uefi_choice:-1}" in
+        1) FLASH_UEFI="auto" ;;
+        2) FLASH_UEFI="yes" ;;
+        3) FLASH_UEFI="no" ;;
+        *) echo "[ERROR] Invalid choice"; exit 1 ;;
+      esac
+    else
+      echo "Select UEFI boot method / 请选择 UEFI 启动方式:"
+      echo "  1) 临时启动 / Temporary fastboot boot (默认推荐，不修改 boot 分区)"
+      echo "  2) 刷入非活跃 boot 槽位并切换 / Flash to inactive boot slot & set active (保留原厂 HyperOS 在原槽位，开机直出 Sharky Boot Menu)"
+      read -rp "Enter choice [1/2] (default 1): " flash_uefi_choice
+      case "${flash_uefi_choice:-1}" in
+        1) FLASH_UEFI="no" ;;
+        2) FLASH_UEFI="yes" ;;
+        *) echo "[ERROR] Invalid choice"; exit 1 ;;
+      esac
+    fi
   fi
 fi
 
@@ -254,10 +271,17 @@ else
 fi
 WIN_GB="${WIN_GB:-64}"
 WIN_USER="${WIN_USER:-sheng}"
-FLASH_UEFI="${FLASH_UEFI:-no}"
-if [[ "$FLASH_UEFI" != "yes" && "$FLASH_UEFI" != "no" ]]; then
-  echo "[ERROR] Invalid --flash-uefi '$FLASH_UEFI' (expected 'yes' or 'no')."
+if [[ "$ACTION" == "update-drivers" ]]; then
+  FLASH_UEFI="${FLASH_UEFI:-auto}"
+else
+  FLASH_UEFI="${FLASH_UEFI:-no}"
+fi
+if [[ "$FLASH_UEFI" != "auto" && "$FLASH_UEFI" != "yes" && "$FLASH_UEFI" != "no" ]]; then
+  echo "[ERROR] Invalid --flash-uefi '$FLASH_UEFI' (expected 'auto', 'yes', or 'no')."
   exit 1
+fi
+if [[ "$ACTION" == "install" && "$FLASH_UEFI" == "auto" ]]; then
+  FLASH_UEFI="no"
 fi
 
 if [[ "$ACTION" == "install" && "$MODE" == "dual" && "$WIN_GB" -lt 32 ]]; then
@@ -265,11 +289,18 @@ if [[ "$ACTION" == "install" && "$MODE" == "dual" && "$WIN_GB" -lt 32 ]]; then
   exit 1
 fi
 
+UEFI_FLASH_DESC="Temporary fastboot boot only"
+if [[ "$FLASH_UEFI" == "auto" ]]; then
+  UEFI_FLASH_DESC="Auto in-place update of existing UEFI boot slot inside WinPE (HyperOS untouched)"
+elif [[ "$FLASH_UEFI" == "yes" ]]; then
+  UEFI_FLASH_DESC="Flash to inactive boot slot & switch active (keeps Android intact)"
+fi
+
 echo ""
 echo "Configuration Summary:"
-echo "  Action      : $ACTION"
+echo "  Action      : $([[ "$ACTION" == "update-drivers" ]] && echo 'update-drivers (Update All Drivers + UEFI)' || echo "$ACTION")"
 echo "  RAM / UEFI  : ${RAM_GB}GB ($(basename "$UEFI_IMG"))"
-echo "  UEFI Flash  : $([[ "$FLASH_UEFI" == "yes" ]] && echo 'Flash to inactive boot slot & switch active (keeps Android intact)' || echo 'Temporary fastboot boot only')"
+echo "  UEFI Flash  : $UEFI_FLASH_DESC"
 echo "  Mode        : $MODE"
 if [[ "$ACTION" == "install" ]]; then
   [[ "$MODE" == "dual" ]] && echo "  Repartition : $REPARTITION (Windows = ${WIN_GB} GB, ESP = 300 MiB)"
@@ -297,6 +328,9 @@ if [[ -n "$ISO_PATH" ]]; then
   GEN_ARGS+=(--iso "$ISO_PATH")
 else
   GEN_ARGS+=(--skip-iso)
+fi
+if [[ "$ACTION" == "update-drivers" && "$FLASH_UEFI" != "no" ]]; then
+  GEN_ARGS+=(--uefi-img "$UEFI_IMG")
 fi
 if [[ "$SKIP_FLASH" == "0" ]]; then
   GEN_ARGS+=(--build-stage-img "$STAGE_IMG" --stage-mb 0)
@@ -364,9 +398,12 @@ until fastboot -s "$SERIAL" getvar product 2>&1 | grep -q "product:"; do
 done
 
 if [[ "$ACTION" == "update-drivers" ]]; then
-  echo "[STEP 4/4] Booting WinSheng UEFI into unattended WinPE Driver Updater..."
+  echo "[STEP 4/4] Booting WinSheng UEFI into unattended WinPE Driver + UEFI Updater..."
   echo "  WinPE will keep your existing Windows 11 installation & personal files intact,"
   echo "  update all 12 signed SM8550 ARM64 drivers + UMDs + firmware + S4 Hibernate fix,"
+  if [[ "$FLASH_UEFI" == "auto" ]]; then
+    echo "  auto-detect & update your existing UEFI boot slot in-place (preserving HyperOS),"
+  fi
   echo "  restore UEFI Boot Manager, and reboot directly into Windows 11 desktop!"
 else
   echo "[STEP 4/4] Booting WinSheng UEFI into unattended WinPE installer..."
@@ -389,7 +426,9 @@ fi
 fastboot -s "$SERIAL" boot "$UEFI_IMG"
 echo ""
 echo "[OK] Handed off to WinPE! Do not disconnect power until Windows 11 desktop appears."
-if [[ "$FLASH_UEFI" == "yes" ]]; then
+if [[ "$FLASH_UEFI" == "auto" ]]; then
+  echo "     WinPE will automatically update your existing UEFI boot slot in-place (HyperOS untouched)."
+elif [[ "$FLASH_UEFI" == "yes" ]]; then
   echo "     UEFI flashed to boot_${OTHER_SLOT} (active); stock Android preserved on boot_${CUR_SLOT}."
   echo "     Rebooting will enter Sharky Boot Menu (Windows / HyperOS)."
 else
