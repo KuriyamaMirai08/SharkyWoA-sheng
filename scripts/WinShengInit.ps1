@@ -137,15 +137,10 @@ Write-Ckpt "STEP5C_WCN7850_PM"
 $wcnPmScript = 'C:\WinSheng\FixWcn7850PciePm.ps1'
 if (Test-Path $wcnPmScript) {
     Write-Host "[WIFI] Hardening WCN7850 PCIe/NDIS power management ($wcnPmScript)..."
-    Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' `
-        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $wcnPmScript `
-        -Wait -NoNewWindow
-    Write-Host "[WIFI] WCN7850 PCIe/NDIS power management hardened."
+    & $wcnPmScript
+    Write-Host "[WIFI] WCN7850 PCIe/NDIS power management hardened (exit=$LASTEXITCODE)."
 } else {
-    & powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS EE12F906-D277-404B-B6DA-E5FA1A576DF5 0 | Out-Null
-    & powercfg /setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS EE12F906-D277-404B-B6DA-E5FA1A576DF5 0 | Out-Null
-    & powercfg /setactive SCHEME_CURRENT | Out-Null
-    Write-Host "[WIFI] Applied fallback powercfg SUB_PCIEXPRESS ASPM=0 (FixWcn7850PciePm.ps1 not found)."
+    Write-Host "[WARN] FixWcn7850PciePm.ps1 not found at $wcnPmScript"
 }
 
 # 4c. Enable Windows Adaptive Brightness (backed by QcomAudio FastRPC QSH ALS -> QcomSensors HID ALS)

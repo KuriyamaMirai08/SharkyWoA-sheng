@@ -90,7 +90,7 @@ if (-not $AsSystem) {
         }
         if ($delegatedOk) {
             Log '[INFO] Reboot Windows for updated WCN7850 DMA & power settings to take effect.'
-            exit 0
+            return
         }
     }
 }

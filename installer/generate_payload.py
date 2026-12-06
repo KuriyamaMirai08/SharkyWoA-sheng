@@ -122,11 +122,6 @@ def generate_unattend_xml(username: str, password: str, computer_name: str = "WI
           <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\WinSheng\\WinShengInit.ps1</CommandLine>
           <Description>WinSheng unattended driver install and hardware telemetry</Description>
         </SynchronousCommand>
-        <SynchronousCommand wcm:action="add">
-          <Order>2</Order>
-          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\WinSheng\\FixWcn7850PciePm.ps1</CommandLine>
-          <Description>WinSheng WCN7850 Wi-Fi PCIe PM and 32-bit coherent DMA hardening</Description>
-        </SynchronousCommand>
       </FirstLogonCommands>
     </component>
   </settings>
@@ -296,7 +291,6 @@ if not errorlevel 1 (
     reg add "HKLM\\OFF_SOFT\\WOW6432Node\\Khronos\\Vulkan\\Drivers" /v "C:\\Windows\\SysWOW64\\freedreno_icd.x86.json" /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\Policies\\System" /v EnableLUA /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\Policies\\System" /v ConsentPromptBehaviorAdmin /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-    reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "!WinShengFixWcnPm" /t REG_SZ /d "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\WinSheng\\FixWcn7850PciePm.ps1" /f >> "%LOG%" 2>&1
     reg unload HKLM\\OFF_SOFT >> "%LOG%" 2>&1
 )
 reg load HKLM\\OFF_SYS "W:\\Windows\\System32\\config\\SYSTEM" >> "%LOG%" 2>&1
@@ -511,7 +505,6 @@ if not errorlevel 1 (
 {cert_reg_cmds}    reg add "HKLM\\OFF_SOFT\\Khronos\\Vulkan\\Drivers" /v "C:\\Windows\\System32\\freedreno_icd.aarch64.json" /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SOFT\\WOW6432Node\\Khronos\\Vulkan\\Drivers" /v "C:\\Windows\\SysWOW64\\freedreno_icd.x86.json" /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "!WinShengDriverUpdate" /t REG_SZ /d "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\WinSheng\\WinShengInit.ps1" /f >> "%LOG%" 2>&1
-    reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "!WinShengFixWcnPm" /t REG_SZ /d "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\WinSheng\\FixWcn7850PciePm.ps1" /f >> "%LOG%" 2>&1
     reg unload HKLM\\OFF_SOFT >> "%LOG%" 2>&1
 )
 reg load HKLM\\OFF_SYS "%WIN_DRV%\\Windows\\System32\\config\\SYSTEM" >> "%LOG%" 2>&1
@@ -521,50 +514,6 @@ if not errorlevel 1 (
     reg add "HKLM\\OFF_SYS\\ControlSet001\\Control\\Session Manager\\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SYS\\ControlSet001\\Control\\Power" /v HibernateEnabled /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SYS\\ControlSet001\\Control\\Power" /v HibernateEnabledDefault /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-    rem Apply WCN7850 PCIe PM & 32-bit coherent DMA hardening offline so first boot after update-drivers is already protected
-    for /f "delims=" %%P in ('reg query "HKLM\\OFF_SYS\\ControlSet001\\Enum\\PCI" 2^>nul ^| findstr /I "VEN_17CB&DEV_1107"') do (
-        for /f "delims=" %%I in ('reg query "%%P" 2^>nul ^| findstr /I "HKEY_LOCAL_MACHINE\\OFF_SYS"') do (
-            reg add "%%I\\Device Parameters\\e5b3b5ac-9725-4f78-963f-03dfb1d828c7" /v ASPMOptIn /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%I\\Device Parameters\\e5b3b5ac-9725-4f78-963f-03dfb1d828c7" /v ASPMOptOut /t REG_DWORD /d 1 /f >> "%LOG%" 2>&1
-            reg add "%%I\\Device Parameters\\e5b3b5ac-9725-4f78-963f-03dfb1d828c7" /v D3ColdSupported /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%I\\Device Parameters\\e5b3b5ac-9725-4f78-963f-03dfb1d828c7" /v RecoveryDisabled /t REG_DWORD /d 1 /f >> "%LOG%" 2>&1
-            reg add "%%I\\Device Parameters\\WDF" /v WdfDirectedPowerTransitionEnable /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-        )
-    )
-    for /f "delims=" %%K in ('reg query "HKLM\\OFF_SYS\\ControlSet001\\Control\\Class\\{{4d36e972-e325-11ce-bfc1-08002be10318}}" 2^>nul ^| findstr /R "\\\\[0-9][0-9][0-9][0-9]$"') do (
-        reg query "%%K\\Ndi" /v Service 2>nul | findstr /I "qcwlan" >nul && (
-            reg add "%%K" /v RecoveryPolicy /t REG_DWORD /d 3 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v DmaAddressWidth /t REG_DWORD /d 35 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v NumOfMapRegisters /t REG_DWORD /d 64 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v RxBufferBudget /t REG_DWORD /d 4096 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v PCIEPolicy /t REG_DWORD /d 1 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v ASPMValue /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v DisableL1ssDuringDownload /t REG_DWORD /d 1 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v S0D3ColdEnable /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v S0IdleEnable /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v IdlePowerSave /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v ProtocolPowerSave /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v LowPowerListenEnable /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v D3TimingOpEnable /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v SlpmEventEnable /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v DisableSocRetention /t REG_DWORD /d 1 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v qdssTraceEnable /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v enableRscOffload /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *RscIPv4 /t REG_SZ /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *RscIPv6 /t REG_SZ /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *LsoV2IPv4 /t REG_SZ /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *LsoV2IPv6 /t REG_SZ /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *RSS /t REG_SZ /d 1 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *NumRSSQueues /t REG_SZ /d 4 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *RssBaseProcNumber /t REG_SZ /d 4 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v StaWirelessMode /t REG_SZ /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *IdleRestriction /t REG_SZ /d 1 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *WakeOnMagicPacket /t REG_SZ /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v *WakeOnPattern /t REG_SZ /d 0 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v PnPCapabilities /t REG_DWORD /d 24 /f >> "%LOG%" 2>&1
-            reg add "%%K" /v wowEnable /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
-        )
-    )
     reg unload HKLM\\OFF_SYS >> "%LOG%" 2>&1
 )
 
@@ -1061,11 +1010,13 @@ def main() -> int:
     ws_dir = out_dir / "WinSheng"
     ws_dir.mkdir(parents=True, exist_ok=True)
     init_ps1 = repo_root / "scripts" / "WinShengInit.ps1"
-    if init_ps1.is_file():
-        shutil.copy2(init_ps1, ws_dir / "WinShengInit.ps1")
+    if not init_ps1.is_file():
+        raise FileNotFoundError(f"Required script missing: {init_ps1}")
+    shutil.copy2(init_ps1, ws_dir / "WinShengInit.ps1")
     wcn_pm_ps1 = repo_root / "scripts" / "FixWcn7850PciePm.ps1"
-    if wcn_pm_ps1.is_file():
-        shutil.copy2(wcn_pm_ps1, ws_dir / "FixWcn7850PciePm.ps1")
+    if not wcn_pm_ps1.is_file():
+        raise FileNotFoundError(f"Required script missing: {wcn_pm_ps1}")
+    shutil.copy2(wcn_pm_ps1, ws_dir / "FixWcn7850PciePm.ps1")
     for sub in ("drivers", "firmware", "umd", "umd_x86", "tools"):
         src_sub = repo_root / "dist" / sub
         if src_sub.is_dir():

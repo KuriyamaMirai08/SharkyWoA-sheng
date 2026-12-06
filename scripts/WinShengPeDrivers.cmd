@@ -50,7 +50,6 @@ if not errorlevel 1 (
     reg add "HKLM\OFF_SOFT\Microsoft\Windows\CurrentVersion\Policies\System" /v EnableLUA /t REG_DWORD /d 0 /f >>"%log%" 2>&1
     reg add "HKLM\OFF_SOFT\Microsoft\Windows\CurrentVersion\Policies\System" /v ConsentPromptBehaviorAdmin /t REG_DWORD /d 0 /f >>"%log%" 2>&1
     reg add "HKLM\OFF_SOFT\Microsoft\Windows\CurrentVersion\RunOnce" /v "!WinShengTelemetry" /t REG_SZ /d "C:\Windows\System32\cmd.exe /c C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\WinSheng\WinShengInit.ps1 > C:\WinSheng\logs\telemetry.txt 2>&1" /f >>"%log%" 2>&1
-    reg add "HKLM\OFF_SOFT\Microsoft\Windows\CurrentVersion\RunOnce" /v "!WinShengFixWcnPm" /t REG_SZ /d "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\WinSheng\FixWcn7850PciePm.ps1" /f >>"%log%" 2>&1
     reg unload HKLM\OFF_SOFT >>"%log%" 2>&1
 )
 
