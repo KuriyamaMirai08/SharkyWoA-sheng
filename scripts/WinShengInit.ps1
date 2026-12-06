@@ -154,6 +154,33 @@ if (Test-Path $wcnPmScript) {
 & powercfg /setactive SCHEME_CURRENT | Out-Null
 Write-Host "[ALS] Enabled Windows Adaptive Brightness (ADAPTBRIGHT=1 on AC & DC)."
 
+# 4d. Keep SM8550 USB3 DWC3 xHCI Host Controller out of broken S0 D3/D2 idle and disable U1/U2 LPM
+#     (matches sm8550.dtsi dis-u1-entry-quirk/dis-u2-entry-quirk; without a Qualcomm PDC wake driver,
+#     dropping URS0/xHCI/RootHub into runtime D3 stalls hotplug and post-boot GPIO 11 orientation flips)
+Write-Ckpt "STEP5D_USB3_PM"
+& powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 | Out-Null
+& powercfg /setdcvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 | Out-Null
+& powercfg /setactive SCHEME_CURRENT | Out-Null
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\usbflags" /v DisableHCS0Idle /t REG_DWORD /d 1 /f | Out-Null
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\USB\Parameters" /v DisableLPM /t REG_DWORD /d 1 /f | Out-Null
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\USBHUB3\Parameters" /v DisableLPM /t REG_DWORD /d 1 /f | Out-Null
+foreach ($usbNode in @(
+    'HKLM:\SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0C8B\*',
+    'HKLM:\SYSTEM\CurrentControlSet\Enum\URS\VEN_QCOM&DEV_0C8B*\*',
+    'HKLM:\SYSTEM\CurrentControlSet\Enum\USB\ROOT_HUB30\*'
+)) {
+    Get-Item -Path $usbNode -ErrorAction SilentlyContinue | ForEach-Object {
+        $wdf = Join-Path $_.PSPath 'Device Parameters\WDF'
+        New-Item -Path $wdf -Force -ErrorAction SilentlyContinue | Out-Null
+        Set-ItemProperty -Path $wdf -Name IdleInWorkingState -Type DWord -Value 0 -ErrorAction SilentlyContinue
+        $d3 = Join-Path $_.PSPath 'Device Parameters\e5b3b5ac-9725-4f78-963f-03dfb1d828c7'
+        if (Test-Path $d3) {
+            Set-ItemProperty -Path $d3 -Name D3ColdSupported -Type DWord -Value 0 -ErrorAction SilentlyContinue
+        }
+    }
+}
+Write-Host "[USB3] Disabled xHCI/URS/RootHub S0 D3 idle and USB 3.0 U1/U2 LPM."
+
 # 5. Collect full PnP, GPU, Audio, Input, and Perf telemetry
 Write-Ckpt "STEP6_TELEMETRY"
 Get-PnpDevice | Select-Object Status, Class, FriendlyName, InstanceId, Problem | Export-Csv "$LogDir\pnp_devices.csv" -NoTypeInformation
