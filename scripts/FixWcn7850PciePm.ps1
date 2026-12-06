@@ -32,6 +32,13 @@
 #   4. Disabling hardware RSC/LSO v2 offloads reduces large-buffer coalescing pressure under
 #      sustained multi-stream transfers while keeping Wi-Fi 7 (StaWirelessMode='0',
 #      802.11a/b/g/n/ac/ax/be) enabled.
+#   5. In qcwlanhmt8380.sys Sta11ScanFilter() (0x140021930 -> 0x140075468), when
+#      EnableSecondaryStation=1 (driver default), the idle Secondary STA port ("Wi-Fi 5")
+#      tears down its VDEV and zeroes [Port+0x40] (0x14001b244 / 0x140053c10) while remaining
+#      in Adapter->PortList. A subsequent manual scan (WDI_SCAN_TRIGGER_MANUAL, e.g. Start Menu
+#      or WLAN-AutoConfig) calls 0x140075468(NULL) -> ldr x0, [x0, #0x10] -> BSOD 0x1000007E
+#      (0xC0000005). Setting EnableSecondaryStation=0 cleanly disables the Secondary STA port
+#      without affecting primary Wi-Fi 7 (802.11be) or Bluetooth.
 param([switch]$AsSystem)
 
 $ErrorActionPreference = 'Continue'
@@ -177,6 +184,9 @@ foreach ($sub in (Get-ChildItem $netClass -ErrorAction SilentlyContinue)) {
         New-ItemProperty -Path $sub.PSPath -Name 'enableMacRandom'           -PropertyType DWord  -Value 0      -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'ftEnable'                  -PropertyType DWord  -Value 0      -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'keepAliveInterval'         -PropertyType DWord  -Value 15     -Force | Out-Null
+        # Prevent BSOD 0x1000007E (qcwlanhmt8380.sys+0x75468): disable Secondary STA ("Wi-Fi 5")
+        # whose idle VDEV teardown clears [Port+0x40] to NULL before Sta11ScanFilter dereferences it.
+        New-ItemProperty -Path $sub.PSPath -Name 'EnableSecondaryStation'    -PropertyType DWord  -Value 0      -Force | Out-Null
         $curMac = [string]$props.NetworkAddress
         if ([string]::IsNullOrWhiteSpace($curMac) -or ($curMac -notmatch '^[0-9A-Fa-f]{12}$')) {
             $mg = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name 'MachineGuid' -ErrorAction SilentlyContinue).MachineGuid
@@ -206,7 +216,7 @@ foreach ($sub in (Get-ChildItem $netClass -ErrorAction SilentlyContinue)) {
         # Clear any v1.1.10-pre MloSupportLinkNum=1 override so Wi-Fi 7 MLO uses driver default (2)
         Remove-ItemProperty -Path $sub.PSPath -Name 'MloSupportLinkNum' -ErrorAction SilentlyContinue
 
-        Log ("[OK] NIC Class hardened: {0} ({1}: DMA=35b MapReg=64 RxBudget=4096 PCIEPolicy=1 RecoveryPolicy=3 S0Idle=0 S0D3Cold=0 QPower=0 ModDTIM=1 FT=0 KeepAlive=15 MAC={2} NoRet=1 RSC=0 LSO=0 RSS=1/Q4/CPU4+ Mode=0/11be AutoReboot=1)" -f $sub.PSChildName, $props.DriverDesc, $curMac)
+        Log ("[OK] NIC Class hardened: {0} ({1}: DMA=35b MapReg=64 RxBudget=4096 PCIEPolicy=1 RecoveryPolicy=3 S0Idle=0 S0D3Cold=0 QPower=0 ModDTIM=1 FT=0 KeepAlive=15 SecSta=0 MAC={2} NoRet=1 RSC=0 LSO=0 RSS=1/Q4/CPU4+ Mode=0/11be AutoReboot=1)" -f $sub.PSChildName, $props.DriverDesc, $curMac)
     }
 }
 

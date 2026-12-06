@@ -24,6 +24,7 @@ jobs:
       - run: clang-18 -fsanitize=address,undefined -O1 -g -Wall -Wextra -Werror -DADRN_HOST_TEST=1 drivers/adreno740/tests/test_dp_audio_host.c drivers/adreno740/kmd/src/dp.c -o /tmp/test_dp_audio && /tmp/test_dp_audio
       - run: clang-18 -fsanitize=address,undefined -O1 -g -Wall -Wextra -Werror drivers/adreno740/tests/test_d3d11_video_host.c -o /tmp/test_d3d11_video && /tmp/test_d3d11_video
       - run: clang-18 -fsanitize=address,undefined -O1 -g -Wall -Wextra -Werror drivers/adreno740/tests/test_d3d11_dxvk_host.c -o /tmp/test_d3d11_dxvk && /tmp/test_d3d11_dxvk
+      - run: clang-18 -fsanitize=address,undefined -O1 -g -Wall -Wextra -Werror drivers/adreno740/kmd/tests/test_disp_rotate_host.c -o /tmp/test_disp_rotate && /tmp/test_disp_rotate
 
   build-wddm-kmd-arm64:
     runs-on: windows-latest
