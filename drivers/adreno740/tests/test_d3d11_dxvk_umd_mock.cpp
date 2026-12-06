@@ -95,6 +95,18 @@ HRESULT DXVK_ReadBufferBytes(
     return E_NOTIMPL;
 }
 
+HRESULT DXVK_IDXGIVkInteropDevice1_FlushRenderingCommands(ID3D11Device1 *device)
+{
+    (void)device;
+    return S_OK;
+}
+
+HRESULT a740_sync_gpu_done(A740D11Device *device)
+{
+    (void)device;
+    return S_OK;
+}
+
 } /* extern "C" */
 
 /* =========================================================================
