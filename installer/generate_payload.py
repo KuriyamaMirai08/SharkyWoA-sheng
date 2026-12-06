@@ -497,7 +497,7 @@ echo [4/6] Restoring clean Windows 11 UEFI Boot Manager on ESP (Part {esp_part})
 diskpart /s X:\\dp_esp.txt >> "%LOG%" 2>&1
 ping -n 2 127.0.0.1 >nul
 if exist "S:\\" (
-    if exist "%WIN_DRV%\\WinSheng\\esp_backup\\EFI" (
+    if exist "%WIN_DRV%\\WinSheng\\esp_backup\\EFI\\Microsoft\\Boot\\BCD" (
         xcopy /E /I /H /Y "%WIN_DRV%\\WinSheng\\esp_backup\\EFI" "S:\\EFI" >> "%LOG%" 2>&1
         echo [OK] Restored S:\\EFI from esp_backup >> "%LOG%"
     ) else (
@@ -643,6 +643,58 @@ def extract_and_split_iso(iso_path: Path, out_dir: Path, winpe_only: bool = Fals
         shutil.rmtree(temp_mount_dir, ignore_errors=True)
 
 
+FAT32_MIN_CLUSTERS = 65525  # Microsoft FAT32 spec & EDK2 EnhancedFatDxe hard lower bound
+
+
+def choose_fat32_spc(size_mb: int, sector_size: int = 4096) -> int:
+    """Pick the largest valid sectors-per-cluster (8, 4, 2, 1) that guarantees
+    >= 66,000 FAT32 clusters (>= 65,525 spec minimum) at 4096-byte UFS sectors.
+
+    Without this, small images such as update-drivers (~1522 MiB) formatted with
+    -S 4096 -s 8 (32 KiB/cluster) only get ~48,600 clusters, which UEFI FatDxe
+    rejects as invalid FAT32 (EFI_VOLUME_CORRUPTED).
+    """
+    total_sectors = (size_mb * 1024 * 1024) // sector_size
+    # Conservative reserved + 2xFAT overhead margin (~1024 sectors = 4 MiB at 4K/sector)
+    usable_sectors = max(0, total_sectors - 1024)
+    for spc in (8, 4, 2, 1):
+        if (usable_sectors // spc) >= 66000:
+            return spc
+    return 1
+
+
+def verify_fat32_bpb(img_path: Path, expected_bps: int = 4096) -> tuple[int, int, int]:
+    """Parse FAT32 BPB and enforce UEFI FatDxe compliance (bps == 4096 & clusters >= 65525)."""
+    with open(img_path, "rb") as f:
+        bpb = f.read(512)
+    if len(bpb) < 512:
+        raise RuntimeError(f"FAT32 image too small ({len(bpb)} bytes): {img_path}")
+    bps = int.from_bytes(bpb[11:13], "little")
+    spc = bpb[13]
+    rsvd_sec = int.from_bytes(bpb[14:16], "little")
+    num_fats = bpb[16]
+    root_ent = int.from_bytes(bpb[17:19], "little")
+    tot_sec16 = int.from_bytes(bpb[19:21], "little")
+    fat_sz16 = int.from_bytes(bpb[22:24], "little")
+    tot_sec32 = int.from_bytes(bpb[32:36], "little")
+    fat_sz32 = int.from_bytes(bpb[36:40], "little")
+    tot_sec = tot_sec32 if tot_sec32 != 0 else tot_sec16
+    if bps != expected_bps:
+        raise RuntimeError(f"Expected {expected_bps}-byte FAT32 sectors for UFS 4.0, got {bps}")
+    if spc == 0 or (spc & (spc - 1)) != 0:
+        raise RuntimeError(f"Invalid FAT32 sectors-per-cluster: {spc}")
+    if root_ent != 0 or fat_sz16 != 0 or fat_sz32 == 0:
+        raise RuntimeError(f"Not a valid FAT32 BPB (root_ent={root_ent}, fat_sz16={fat_sz16}, fat_sz32={fat_sz32})")
+    data_sectors = tot_sec - (rsvd_sec + num_fats * fat_sz32)
+    cluster_count = data_sectors // spc
+    if cluster_count < FAT32_MIN_CLUSTERS:
+        raise RuntimeError(
+            f"FAT32 cluster count {cluster_count} < {FAT32_MIN_CLUSTERS} "
+            f"(bps={bps}, spc={spc}, tot_sec={tot_sec}) — UEFI FatDxe would refuse to mount!"
+        )
+    return bps, spc, cluster_count
+
+
 def build_fat32_stage_image(payload_dir: Path, stage_img: Path, size_mb: int = 0) -> None:
     """Create a 4096-byte-sector raw FAT32 image (matching UFS 4.0 LUN0) for flash_raw_sparse.py."""
     raw_img = stage_img.with_suffix(".raw.img")
@@ -650,10 +702,11 @@ def build_fat32_stage_image(payload_dir: Path, stage_img: Path, size_mb: int = 0
         if p.exists():
             p.unlink()
     total_bytes = sum(p.stat().st_size for p in payload_dir.rglob("*") if p.is_file())
-    # FAT32 with 4096B sectors & 32 KiB clusters needs >=300 MiB minimum and ~512 MiB headroom
+    # FAT32 with 4096B sectors needs >= 320 MiB (>= 65,525 clusters at spc=1) and ~512 MiB headroom
     auto_mb = max(320, (total_bytes // (1024 * 1024)) + 512)
     if size_mb <= 0 or size_mb < auto_mb:
         size_mb = auto_mb
+    spc = choose_fat32_spc(size_mb, 4096)
     mkfs = (
         shutil.which("mkfs.vfat")
         or shutil.which("mkfs.fat")
@@ -666,11 +719,16 @@ def build_fat32_stage_image(payload_dir: Path, stage_img: Path, size_mb: int = 0
             "Install dosfstools and mtools (`brew install dosfstools mtools` on macOS or "
             "`sudo apt install dosfstools mtools` on Linux) to build 4K-sector UFS FAT32 winstage.img."
         )
-    print(f"[INFO] Building {size_mb} MiB 4K-sector FAT32 staging image (payload={total_bytes // (1024 * 1024)} MiB)...")
+    print(
+        f"[INFO] Building {size_mb} MiB 4K-sector FAT32 staging image "
+        f"(payload={total_bytes // (1024 * 1024)} MiB, spc={spc} [{spc * 4} KiB/cluster])..."
+    )
     with open(raw_img, "wb") as f:
         f.truncate(size_mb * 1024 * 1024)
     # UFS 4.0 on sheng has 4096-byte logical sectors (-S 4096) — required for UEFI FatDxe & Linux vfat!
-    subprocess.check_call([mkfs, "-F", "32", "-S", "4096", "-s", "8", "-n", "WINSTAGE", str(raw_img)])
+    subprocess.check_call([mkfs, "-F", "32", "-S", "4096", "-s", str(spc), "-n", "WINSTAGE", str(raw_img)])
+    bps, actual_spc, clusters = verify_fat32_bpb(raw_img, 4096)
+    print(f"[OK] Verified 4K-sector FAT32 BPB: bps={bps}, spc={actual_spc} ({actual_spc * 4} KiB/cluster), clusters={clusters} (>= {FAT32_MIN_CLUSTERS})")
     env = os.environ.copy()
     env["MTOOLS_SKIP_CHECK"] = "1"
     clean_src = os.environ.get("WINSHENG_CLEAN_PAYLOAD_BEFORE_SPARSE") == "1"
@@ -691,17 +749,13 @@ def build_fat32_stage_image(payload_dir: Path, stage_img: Path, size_mb: int = 0
                     f.unlink(missing_ok=True)
         else:
             subprocess.check_call([mcopy, "-i", str(raw_img), "-s", str(item), "::/"], env=env)
-    with open(raw_img, "rb") as f:
-        bpb = f.read(512)
-    bps = int.from_bytes(bpb[11:13], "little")
-    if bps != 4096:
-        raise RuntimeError(f"Expected 4096-byte FAT32 sectors for UFS 4.0, got {bps}")
+    verify_fat32_bpb(raw_img, 4096)
     if clean_src:
         shutil.rmtree(payload_dir, ignore_errors=True)
     # Always keep the 4K-sector raw FAT32 image so flash_raw_sparse.py streams it via
     # the hardware-verified flash_raw_in_sparse_chunks() path on all hosts regardless of free disk space.
     raw_img.replace(stage_img)
-    print(f"[OK] Built 4K-sector FAT32 staging image: {stage_img} ({stage_img.stat().st_size // (1024 * 1024)} MiB)")
+    print(f"[OK] Built 4K-sector FAT32 staging image: {stage_img} ({stage_img.stat().st_size // (1024 * 1024)} MiB, {clusters} clusters)")
 
 
 def main() -> int:
