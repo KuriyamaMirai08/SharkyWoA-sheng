@@ -63,6 +63,11 @@
           <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\WinSheng\WinShengInit.ps1</CommandLine>
           <Description>WinSheng unattended driver install and hardware telemetry</Description>
         </SynchronousCommand>
+        <SynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\WinSheng\FixWcn7850PciePm.ps1</CommandLine>
+          <Description>WinSheng WCN7850 Wi-Fi PCIe PM and 32-bit coherent DMA hardening</Description>
+        </SynchronousCommand>
       </FirstLogonCommands>
     </component>
   </settings>

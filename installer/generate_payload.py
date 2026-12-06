@@ -122,6 +122,11 @@ def generate_unattend_xml(username: str, password: str, computer_name: str = "WI
           <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\WinSheng\\WinShengInit.ps1</CommandLine>
           <Description>WinSheng unattended driver install and hardware telemetry</Description>
         </SynchronousCommand>
+        <SynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\WinSheng\\FixWcn7850PciePm.ps1</CommandLine>
+          <Description>WinSheng WCN7850 Wi-Fi PCIe PM and 32-bit coherent DMA hardening</Description>
+        </SynchronousCommand>
       </FirstLogonCommands>
     </component>
   </settings>
@@ -291,6 +296,7 @@ if not errorlevel 1 (
     reg add "HKLM\\OFF_SOFT\\WOW6432Node\\Khronos\\Vulkan\\Drivers" /v "C:\\Windows\\SysWOW64\\freedreno_icd.x86.json" /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\Policies\\System" /v EnableLUA /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\Policies\\System" /v ConsentPromptBehaviorAdmin /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
+    reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "!WinShengFixWcnPm" /t REG_SZ /d "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\WinSheng\\FixWcn7850PciePm.ps1" /f >> "%LOG%" 2>&1
     reg unload HKLM\\OFF_SOFT >> "%LOG%" 2>&1
 )
 reg load HKLM\\OFF_SYS "W:\\Windows\\System32\\config\\SYSTEM" >> "%LOG%" 2>&1
@@ -505,6 +511,7 @@ if not errorlevel 1 (
 {cert_reg_cmds}    reg add "HKLM\\OFF_SOFT\\Khronos\\Vulkan\\Drivers" /v "C:\\Windows\\System32\\freedreno_icd.aarch64.json" /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SOFT\\WOW6432Node\\Khronos\\Vulkan\\Drivers" /v "C:\\Windows\\SysWOW64\\freedreno_icd.x86.json" /t REG_DWORD /d 0 /f >> "%LOG%" 2>&1
     reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "!WinShengDriverUpdate" /t REG_SZ /d "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\WinSheng\\WinShengInit.ps1" /f >> "%LOG%" 2>&1
+    reg add "HKLM\\OFF_SOFT\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "!WinShengFixWcnPm" /t REG_SZ /d "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\WinSheng\\FixWcn7850PciePm.ps1" /f >> "%LOG%" 2>&1
     reg unload HKLM\\OFF_SOFT >> "%LOG%" 2>&1
 )
 reg load HKLM\\OFF_SYS "%WIN_DRV%\\Windows\\System32\\config\\SYSTEM" >> "%LOG%" 2>&1

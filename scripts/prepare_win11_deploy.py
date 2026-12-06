@@ -41,6 +41,7 @@ def main() -> int:
         shutil.rmtree(ws / "drivers")
     shutil.copytree(DIST / "drivers", ws / "drivers")
     shutil.copy2(ROOT / "scripts" / "WinShengInit.ps1", ws / "WinShengInit.ps1")
+    shutil.copy2(ROOT / "scripts" / "FixWcn7850PciePm.ps1", ws / "FixWcn7850PciePm.ps1")
     panther = BUNDLE / "Windows" / "Panther"
     panther.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "scripts" / "unattend.xml", panther / "unattend.xml")
