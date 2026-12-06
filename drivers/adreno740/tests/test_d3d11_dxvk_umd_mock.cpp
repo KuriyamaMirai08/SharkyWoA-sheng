@@ -52,7 +52,13 @@ HRESULT APIENTRY tritonGetSupportedVersions(
 {
     (void)hAdapter;
     g_mock_get_versions_calls++;
-    static const UINT64 kVers[] = { D3D11_0_DDI_SUPPORTED, D3D11_1_DDI_SUPPORTED };
+    static const UINT64 kVers[] = {
+        D3D11_0_DDI_SUPPORTED,
+        D3D11_1_DDI_SUPPORTED,
+        D3DWDDM1_3_DDI_SUPPORTED,
+        D3DWDDM2_0_DDI_SUPPORTED,
+        D3DWDDM2_1_DDI_SUPPORTED,
+    };
     if (!puEntries) return E_INVALIDARG;
     if (!pSupportedDDIInterfaceVersions) {
         *puEntries = 2u;
