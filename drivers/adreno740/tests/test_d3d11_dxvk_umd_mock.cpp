@@ -114,6 +114,11 @@ HRESULT a740_sync_gpu_done(A740D11Device *device)
     return S_OK;
 }
 
+void tritonSetError_impl(PTRITON_DEVICE pD, HRESULT hr, const char *function)
+{
+    (void)pD; (void)hr; (void)function;
+}
+
 } /* extern "C" */
 
 /* =========================================================================
@@ -257,15 +262,15 @@ static void test_video_subobject_and_ddi_state_machine(void) {
     printf("[OK] Video DDI tables: 11.1=%zu/%zu, WDDM2.0=%zu/%zu, WDDM2.1=%zu/%zu non-NULL entries verified!\n",
            num_slots, num_slots, num_slots20, num_slots20, num_slots21, num_slots21);
 
-    /* Default profile count is 0 (opt-in Iris DXVA via ADRENO_D3D11_VIDEO_ENABLE_IRIS_DECODE=1)
-     * so Media Foundation uses SW H.264 decode + DXVK GPU VideoProcessor cleanly.
-     * Enumerate ALL 7 hardware decode profiles directly via index 0..6 & verify NV12/P010 gating. */
+    /* Default profile count is 6 (H.264 NoFGT/FGT, HEVC Main/Main10, VP9 Profile 0/2;
+     * tile-only DXVA AV1 is opt-in via ADRENO_D3D11_VIDEO_ENABLE_AV1_DXVA=1).
+     * Enumerate all 6 default hardware decode profiles & verify NV12/P010 gating. */
     UINT profile_count = 99;
     vf.pfnGetVideoDecoderProfileCount(hDev, &profile_count);
-    CHECK(profile_count == 0u);
+    CHECK(profile_count == (A740_VIDEO_PROFILE_COUNT - 1u));
 
     UINT p010_profiles = 0;
-    for (UINT i = 0; i < A740_VIDEO_PROFILE_COUNT; i++) {
+    for (UINT i = 0; i < profile_count; i++) {
         GUID g;
         memset(&g, 0, sizeof(g));
         vf.pfnGetVideoDecoderProfile(hDev, i, &g);
@@ -293,11 +298,15 @@ static void test_video_subobject_and_ddi_state_machine(void) {
         D3D11_1DDI_VIDEO_DECODER_CONFIG cfg;
         memset(&cfg, 0, sizeof(cfg));
         vf.pfnGetVideoDecoderConfig(hDev, &dec_desc, 0u, &cfg);
-        CHECK(cfg.ConfigBitstreamRaw == 2u);
+        uint32_t codec = 0xFFFFFFFFu;
+        bool allow10 = false;
+        CHECK(a740_d11_video_profile_to_codec(&g, &codec, &allow10));
+        UINT exp_raw = (codec == A740_IRIS_CODEC_VP9 || codec == A740_IRIS_CODEC_AV1) ? 1u : 2u;
+        CHECK(cfg.ConfigBitstreamRaw == exp_raw);
         CHECK(memcmp(&cfg.guidConfigBitstreamEncryption, &kA740DxvaNoEncrypt, sizeof(GUID)) == 0);
     }
-    /* HEVC Main10 + VP9 Profile 2 + AV1 Profile 0 = 3 profiles supporting 10-bit P010 */
-    CHECK(p010_profiles == 3u);
+    /* HEVC Main10 + VP9 Profile 2 = 2 default profiles supporting 10-bit P010 */
+    CHECK(p010_profiles == 2u);
 
     /* Decoder & OutputView lifecycle:
      * - Invalid profile/format must return E_INVALIDARG.
