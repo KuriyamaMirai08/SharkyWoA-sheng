@@ -257,12 +257,12 @@ static void test_video_subobject_and_ddi_state_machine(void) {
     printf("[OK] Video DDI tables: 11.1=%zu/%zu, WDDM2.0=%zu/%zu, WDDM2.1=%zu/%zu non-NULL entries verified!\n",
            num_slots, num_slots, num_slots20, num_slots20, num_slots21, num_slots21);
 
-    /* Default profile count is 0 (opt-in Iris DXVA via ADRENO_D3D11_VIDEO_ENABLE_IRIS_DECODE=1)
-     * so Media Foundation uses SW H.264 decode + DXVK GPU VideoProcessor cleanly.
+    /* Default profile count is 7 (SM8550 Iris v3 HW decode enabled by default;
+     * opt-out via ADRENO_D3D11_VIDEO_ENABLE_IRIS_DECODE=0).
      * Enumerate ALL 7 hardware decode profiles directly via index 0..6 & verify NV12/P010 gating. */
     UINT profile_count = 99;
     vf.pfnGetVideoDecoderProfileCount(hDev, &profile_count);
-    CHECK(profile_count == 0u);
+    CHECK(profile_count == A740_VIDEO_PROFILE_COUNT);
 
     UINT p010_profiles = 0;
     for (UINT i = 0; i < A740_VIDEO_PROFILE_COUNT; i++) {
@@ -293,7 +293,10 @@ static void test_video_subobject_and_ddi_state_machine(void) {
         D3D11_1DDI_VIDEO_DECODER_CONFIG cfg;
         memset(&cfg, 0, sizeof(cfg));
         vf.pfnGetVideoDecoderConfig(hDev, &dec_desc, 0u, &cfg);
-        CHECK(cfg.ConfigBitstreamRaw == 2u);
+        const A740VideoProfileInfo *pinfo = a740_d11_video_profile_info(&g);
+        CHECK(pinfo != NULL);
+        UINT exp_raw = (pinfo->codec == A740_IRIS_CODEC_VP9 || pinfo->codec == A740_IRIS_CODEC_AV1) ? 1u : 2u;
+        CHECK(cfg.ConfigBitstreamRaw == exp_raw);
         CHECK(memcmp(&cfg.guidConfigBitstreamEncryption, &kA740DxvaNoEncrypt, sizeof(GUID)) == 0);
     }
     /* HEVC Main10 + VP9 Profile 2 + AV1 Profile 0 = 3 profiles supporting 10-bit P010 */
