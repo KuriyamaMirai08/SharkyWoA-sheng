@@ -114,6 +114,11 @@ HRESULT a740_sync_gpu_done(A740D11Device *device)
     return S_OK;
 }
 
+void tritonSetError_impl(PTRITON_DEVICE pD, HRESULT hr, const char *function)
+{
+    (void)pD; (void)hr; (void)function;
+}
+
 } /* extern "C" */
 
 /* =========================================================================
