@@ -1,26 +1,34 @@
 # FixWcn7850PciePm.ps1 - Hard-disable WCN7850 PCIe ASPM, D3Cold, Directed Power Transition,
 # NDIS Idle Power Down, WoWLAN D3, driver-internal S0Idle/S0D3Cold/SoC retention, and fix
-# 36-bit High-RAM DMA + high-throughput 0x0000014B ("target assert") / silent-reset stability
+# 32-bit coherent DMA + high-throughput 0x0000014B / PCIe0 black-screen hang stability
 # on Xiaomi Pad 6S Pro (SM8550 sheng, 8/12/16/24 GiB RAM) while keeping Wi-Fi 7 (802.11be) enabled.
 #
-# Root causes addressed (verified by qcwlanhmt8380.sys ARM64 disassembly & live 12 GiB hardware soak):
+# Root causes addressed (verified by qcwlanhmt8380.sys ARM64 disassembly & live 10.7 GiB soak):
 #   1. Windows has no qcom_pcie RC driver to coordinate SM8550 PARF/QMP PHY L1SS/D3Cold/FLR exit.
 #      Windows pci.sys reads ASPMOptIn/ASPMOptOut/D3ColdSupported/RecoveryDisabled under
 #      Device Parameters\e5b3b5ac-9725-4f78-963f-03dfb1d828c7 (pci.inf GUID subkey), NOT under
 #      Device Parameters\ or Device Parameters\PCI\. Also set PCIEPolicy=1 so pci_L1ss_arbit
 #      never re-enables ASPM/L1SS after firmware download, and set DC Wireless Power Saving=0.
-#   2. qcwlanhmt8380.sys defaults to DmaAddressWidth = 35 (max PA 0x7_FFFF_FFFF = 32 GiB) for
-#      coherent buffer allocation, whereas SM8550 sheng has only ~426 MiB of usable RAM below
-#      4 GiB and maps 6/10/14 GiB of system RAM at 0x8_8000_0000..0xE_0000_0000 (bit 35 set =
-#      36-bit) behind an identity-mapped coherent SMMU CB. Raising DmaAddressWidth to 36
-#      (matching Linux mainline ath12k ATH12K_PCI_DMA_MASK=36) plus NumOfMapRegisters=64 and
-#      RxBufferBudget=4096 unlocks native high-RAM coherent DMA and maximizes RX ring headroom.
-#   3. In qcwlanhmt8380.sys WifiDeviceGoNoGo() (0x140033b44), RecoveryPolicy=1 short-circuits
-#      directly into KeBugCheckEx(0x14B, "target assert") (verified against real user 0x14B
-#      minidumps: OlTargetFailureWorkItemRoutine -> WifiDeviceGoNoGo -> KeBugCheckEx), whereas
-#      RecoveryPolicy=2 invokes NetDeviceRequestReset (uncoordinated PCIe FLR/PLDR). Setting
-#      RecoveryPolicy=4 (WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)) performs clean
-#      software PnP restart without forced 0x14B BSOD or PCIe FLR (live-verified on 12 GiB sheng).
+#   2. In qcwlanhmt8380.sys (0x140006980 / 0x140007e08 / 0x1400080b4 / 0x1401880ec),
+#      DmaAddressWidth caps HighestAcceptableAddress = (1ULL << DmaAddressWidth) - 1 for
+#      MmAllocateContiguousMemorySpecifyCache (coherent MHI/CE/SRNG descriptor rings).
+#      Linux mainline ath12k/pci.c explicitly keeps dma_set_coherent_mask() at 32-bit even
+#      when streaming DMA is 36-bit. On SM8550 sheng (Bank 0 < 4 GiB, Bank 1 >= 0x8_8000_0000
+#      with bit 35 set), raising DmaAddressWidth to 36 pushed coherent rings into 36-bit Bank 1
+#      Keeping DmaAddressWidth=35 keeps all coherent rings strictly below 4 GiB.
+#      Enabling *RSS=1 with *NumRSSQueues=4 and *RssBaseProcNumber=4 (SM8550 BIG/PRIME cores
+#      CPU4..7) plus NumOfMapRegisters=64 and RxBufferBudget=4096 avoids LITTLE CPU0 RX ring
+#      starvation / driver disconnects (WLAN-AutoConfig id=8003) and passed 6.64 GiB sustained
+#      at 40-42.7 MB/s with 0 disconnects, 0 discards, and 0 packet errors.
+#   3. In qcwlanhmt8380.sys WifiDeviceGoNoGo() (0x140033ae8):
+#      - RecoveryPolicy=0/1 triggers immediate KeBugCheckEx(0x14B).
+#      - RecoveryPolicy=2 invokes NetDeviceRequestReset (uncoordinated PCIe FLR -> AXI hang).
+#      - RecoveryPolicy=4 calls WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart), which runs
+#        pci.sys D3/reset teardown without a qcom_pcie RC driver and hard-freezes SM8550 PCIe0
+#        to an unrecoverable black screen.
+#      - RecoveryPolicy=3 triggers in-driver silent software recovery (WifiDeviceTryRecoverSilent)
+#        without BSOD or pci.sys D3/FLR teardown.
+#      Also enforce CrashControl\AutoReboot=1 so any unexpected kernel bugcheck reboots cleanly.
 #   4. Disabling hardware RSC/LSO v2 offloads reduces large-buffer coalescing pressure under
 #      sustained multi-stream transfers while keeping Wi-Fi 7 (StaWirelessMode='0',
 #      802.11a/b/g/n/ac/ax/be) enabled.
@@ -119,12 +127,14 @@ foreach ($dev in $wcnDevs) {
 }
 
 # 2. Harden qcwlan NIC class keys:
-#    - Unlock 36-bit DMA (DmaAddressWidth=36) for SM8550 High RAM (0x8_8000_0000..0xE_0000_0000)
-#      + max NumOfMapRegisters (64) + max RxBufferBudget (4096)
-#    - Fix RecoveryPolicy=4 (WdfDeviceFailedAttemptRestart: avoids both RecoveryPolicy=1 instant
-#      0x14B BSOD and RecoveryPolicy=2 uncoordinated PCIe FLR)
+#    - Keep coherent DMA rings below 4 GiB (DmaAddressWidth=35, NumOfMapRegisters=64, RxBufferBudget=4096),
+#      matching Linux mainline ath12k dma_set_coherent_mask(32) on SM8550 (Bank 1 starts at 0x8_8000_0000)
+#    - Spread RX interrupts across SM8550 BIG/PRIME cores (*RSS=1, *NumRSSQueues=4, *RssBaseProcNumber=4)
+#    - Set RecoveryPolicy=3 (in-driver silent software recovery: avoids RecoveryPolicy=1 0x14B BSOD,
+#      RecoveryPolicy=2 uncoordinated PCIe FLR, and RecoveryPolicy=4 WdfDeviceFailedAttemptRestart PCIe0 hang)
 #    - Disable OS & driver-internal PCIe/ASPM/S0Idle/S0D3Cold/SoC-retention power states
-#    - Disable RSC/LSO v2 offloads, keep *RSS=0 (Qualcomm INF default), keep Wi-Fi 7 (11be) enabled
+#    - Disable RSC/LSO v2 offloads, keep Wi-Fi 7 (11be) enabled
+New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' -Name 'AutoReboot' -PropertyType DWord -Value 1 -Force -ErrorAction SilentlyContinue | Out-Null
 $netClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
 foreach ($sub in (Get-ChildItem $netClass -ErrorAction SilentlyContinue)) {
     if ($sub.PSChildName -notmatch '^\d{4}$') { continue }
@@ -141,7 +151,7 @@ foreach ($sub in (Get-ChildItem $netClass -ErrorAction SilentlyContinue)) {
         New-ItemProperty -Path $sub.PSPath -Name '*WakeOnPattern'            -PropertyType String -Value '0'    -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'PnPCapabilities'           -PropertyType DWord  -Value 24     -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'wowEnable'                 -PropertyType DWord  -Value 0      -Force | Out-Null
-        New-ItemProperty -Path $sub.PSPath -Name 'RecoveryPolicy'            -PropertyType DWord  -Value 4      -Force | Out-Null
+        New-ItemProperty -Path $sub.PSPath -Name 'RecoveryPolicy'            -PropertyType DWord  -Value 3      -Force | Out-Null
 
         # Driver-internal PCIe / S0Idle / S0D3Cold / SoC-retention hardening
         New-ItemProperty -Path $sub.PSPath -Name 'PCIEPolicy'                -PropertyType DWord  -Value 1      -Force | Out-Null
@@ -157,23 +167,25 @@ foreach ($sub in (Get-ChildItem $netClass -ErrorAction SilentlyContinue)) {
         New-ItemProperty -Path $sub.PSPath -Name 'DisableSocRetention'       -PropertyType DWord  -Value 1      -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'qdssTraceEnable'           -PropertyType DWord  -Value 0      -Force | Out-Null
 
-        # 36-bit High-RAM DMA & RX ring headroom (SM8550 Bank 1: 0x8_8000_0000..0xE_0000_0000)
-        New-ItemProperty -Path $sub.PSPath -Name 'DmaAddressWidth'           -PropertyType DWord  -Value 36     -Force | Out-Null
+        # Keep coherent DMA rings in 32-bit Bank 0 (<4 GiB, matching Linux ath12k dma_set_coherent_mask(32))
+        New-ItemProperty -Path $sub.PSPath -Name 'DmaAddressWidth'           -PropertyType DWord  -Value 35     -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'NumOfMapRegisters'         -PropertyType DWord  -Value 64     -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'RxBufferBudget'            -PropertyType DWord  -Value 4096   -Force | Out-Null
 
-        # Offload & wireless mode stability (RSC/LSO v2 off, keep Qualcomm INF default *RSS=0, keep Wi-Fi 7 11be enabled)
+        # Offload & RSS stability (RSC/LSO v2 off; RSS=1 spread across SM8550 BIG/PRIME cores CPU4..7; keep Wi-Fi 7 11be enabled)
         New-ItemProperty -Path $sub.PSPath -Name 'enableRscOffload'          -PropertyType DWord  -Value 0      -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name '*RscIPv4'                  -PropertyType String -Value '0'    -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name '*RscIPv6'                  -PropertyType String -Value '0'    -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name '*LsoV2IPv4'                -PropertyType String -Value '0'    -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name '*LsoV2IPv6'                -PropertyType String -Value '0'    -Force | Out-Null
-        New-ItemProperty -Path $sub.PSPath -Name '*RSS'                      -PropertyType String -Value '0'    -Force | Out-Null
+        New-ItemProperty -Path $sub.PSPath -Name '*RSS'                      -PropertyType String -Value '1'    -Force | Out-Null
+        New-ItemProperty -Path $sub.PSPath -Name '*NumRSSQueues'             -PropertyType String -Value '4'    -Force | Out-Null
+        New-ItemProperty -Path $sub.PSPath -Name '*RssBaseProcNumber'        -PropertyType String -Value '4'    -Force | Out-Null
         New-ItemProperty -Path $sub.PSPath -Name 'StaWirelessMode'           -PropertyType String -Value '0'    -Force | Out-Null
         # Clear any v1.1.10-pre MloSupportLinkNum=1 override so Wi-Fi 7 MLO uses driver default (2)
         Remove-ItemProperty -Path $sub.PSPath -Name 'MloSupportLinkNum' -ErrorAction SilentlyContinue
 
-        Log ("[OK] NIC Class hardened: {0} ({1}: DMA=36b MapReg=64 RxBudget=4096 PCIEPolicy=1 RecoveryPolicy=4 S0Idle=0 S0D3Cold=0 NoRet=1 RSC=0 LSO=0 RSS=0 Mode=0/11be)" -f $sub.PSChildName, $props.DriverDesc)
+        Log ("[OK] NIC Class hardened: {0} ({1}: DMA=35b MapReg=64 RxBudget=4096 PCIEPolicy=1 RecoveryPolicy=3 S0Idle=0 S0D3Cold=0 NoRet=1 RSC=0 LSO=0 RSS=1/Q4/CPU4+ Mode=0/11be AutoReboot=1)" -f $sub.PSChildName, $props.DriverDesc)
     }
 }
 
