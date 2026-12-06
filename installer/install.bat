@@ -3,6 +3,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 title WinSheng One-Click Windows 11 26H2 ARM64 Installer (Xiaomi Pad 6S Pro)
 
 set "BAT_SELF=%~f0"
+set "BAT_ORIG_CWD=%CD%"
 set "BAT_RAW_ARGS=%*"
 set "SCRIPT_DIR=%~dp0"
 set "RELEASE_DIR="
@@ -141,6 +142,12 @@ if /i "%~1"=="--ws-elevated" (
     shift
     goto :parse_args
 )
+if /i "%~1"=="--ws-cwd" (
+    if not "%~2"=="" cd /d "%~2" >nul 2>&1
+    shift
+    shift
+    goto :parse_args
+)
 echo [ERROR] Unknown option: %~1
 goto :usage_err
 
@@ -159,7 +166,7 @@ echo   --user ^<username^>         Windows local administrator username ^(defaul
 echo   --pass ^<password^>         Windows password ^(empty allowed for auto-logon^)
 echo   --iso ^<path\to\win11.iso^> Path to local Windows 11 ARM64 ISO
 echo   --download-iso            Auto-download official en-US Windows 11 ARM64 ISO from Microsoft CDN
-echo   --index ^<N^>               WIM/ESD edition index for fresh install ^(default: auto-detect Pro from ISO^)
+echo   --index ^<N^>               WIM/ESD edition index for fresh install ^(default: auto-detect Pro / IoT Enterprise LTSC^)
 echo   --uefi ^<path\to\uefi.img^> Override UEFI image ^(default: dist\UEFI-sheng.img or dist\UEFI-sheng-12gb.img^)
 echo   --flash-uefi auto^|yes^|no  auto=in-place UEFI update ^(update-drivers default^), yes=flash inactive slot, no=temp boot
 echo   --non-interactive         Do not prompt or pause ^(use CLI flags / defaults^)
@@ -226,7 +233,7 @@ if "%USE_WIMLIB%"=="1" (
             exit /b 1
         )
         echo [INFO] Requesting Administrator privileges ^(UAC^) for Windows Mount-DiskImage / DISM...
-        powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $bat = $env:BAT_SELF; $raw = $env:BAT_RAW_ARGS; $argLine = '/c ""' + $bat + '" --ws-elevated ' + $raw + '"'; $p = Start-Process -FilePath 'cmd.exe' -ArgumentList $argLine -Verb RunAs -Wait -PassThru; exit $p.ExitCode } catch { Write-Host '[ERROR] UAC elevation failed or was cancelled.'; exit 1 }"
+        call :elevate_uac
         if errorlevel 1 (
             call :maybe_pause
             exit /b 1
@@ -285,7 +292,7 @@ if /i not "%ACTION%"=="install" if /i not "%ACTION%"=="update-drivers" (
 if /i "%ACTION%"=="update-drivers" (
     set "ACTION=update-drivers"
     if "%HAS_PAYLOAD_ACTION%"=="0" (
-        echo [ERROR] --update-drivers requires SharkyWoA-sheng v1.0.1+ ^(v1.1.7 recommended^)!
+        echo [ERROR] --update-drivers requires SharkyWoA-sheng v1.0.1+ ^(v1.1.7+ recommended^)!
         call :maybe_pause
         exit /b 1
     )
@@ -384,6 +391,15 @@ if "%MODE%"=="dual" if not defined REPARTITION (
 )
 if "%MODE%"=="dual" if /i "%REPARTITION%"=="yes" if not defined WIN_GB (
     set /p "WIN_GB=Enter Windows partition size in GB (min 32, default 64): "
+)
+if "%MODE%"=="dual" if /i "%REPARTITION%"=="yes" if not defined WIPE_USERDATA (
+    set "WIPE_IN="
+    set /p "WIPE_IN=Erase shrunk Android userdata + metadata? [y/N] (default N; enter Y if returning from single-boot): "
+    call :resolve_wipe_choice
+    if errorlevel 1 (
+        call :maybe_pause
+        exit /b 1
+    )
 )
 if not defined WIN_USER (
     set /p "WIN_USER=Enter Windows username (default sheng): "
@@ -546,7 +562,7 @@ if "%ACTION%"=="install" (
     if "%MODE%"=="dual" echo   Repartition : %REPARTITION% ^(Windows = %WIN_GB% GB, ESP = 300 MiB, WipeUserdata = %WIPE_USERDATA%^)
     echo   Username    : %WIN_USER%
     if defined WIN_PASS (echo   Password    : ********) else (echo   Password    : ^<empty / auto-logon^>)
-    if defined WIM_INDEX (echo   WIM Index   : %WIM_INDEX% ^(user specified^)) else (echo   WIM Index   : ^<auto-detect Windows 11 Pro from ISO^>)
+    if defined WIM_INDEX (echo   WIM Index   : %WIM_INDEX% ^(user specified^)) else (echo   WIM Index   : ^<auto-detect Pro / IoT Enterprise LTSC from ISO^>)
 ) else (
     echo   Data Safety : Existing Windows partition ^& Android userdata will NOT be formatted
 )
@@ -816,6 +832,10 @@ if not defined WIMLIB_EXE if exist "%REPO_ROOT%\tools\wimlib\wimlib-imagex.exe" 
 if defined SEVENZIP_EXE if defined WIMLIB_EXE set "USE_WIMLIB=1"
 exit /b 0
 
+:elevate_uac
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $q = [char]34; $inner = $q + $env:BAT_SELF + $q + ' --ws-elevated --ws-cwd ' + $q + $env:BAT_ORIG_CWD + $q; if ($env:BAT_RAW_ARGS) { $inner = $inner + ' ' + $env:BAT_RAW_ARGS }; $argLine = '/c ' + $q + $inner + $q; $p = Start-Process -FilePath 'cmd.exe' -ArgumentList $argLine -Verb RunAs -Wait -PassThru; exit $p.ExitCode } catch { Write-Host '[ERROR] UAC elevation failed or was cancelled.'; exit 1 }"
+exit /b %ERRORLEVEL%
+
 :try_release_root
 set "CAND=%~f1"
 if exist "%CAND%\installer\generate_payload.py" if exist "%CAND%\installer\gen_dual_gpt.py" if exist "%CAND%\dist\UEFI-sheng.img" if exist "%CAND%\dist\drivers" (
@@ -825,16 +845,30 @@ if exist "%CAND%\installer\generate_payload.py" if exist "%CAND%\installer\gen_d
 )
 exit /b 1
 
+:find_release_via_py
+set "WS_RELEASE_DIR=%~1"
+set "WS_SCRIPT_DIR=%SCRIPT_DIR%"
+set "WS_ORIG_CWD=%CD%"
+set "WS_OUT_FILE=%TEMP%\winsheng_rel_%RANDOM%_%RANDOM%.txt"
+if exist "%WS_OUT_FILE%" del /f /q "%WS_OUT_FILE%" >nul 2>&1
+call :run_py_helper find-release
+if errorlevel 1 (
+    if exist "%WS_OUT_FILE%" del /f /q "%WS_OUT_FILE%" >nul 2>&1
+    exit /b 1
+)
+set "FOUND_REL="
+if exist "%WS_OUT_FILE%" (
+    set /p FOUND_REL=<"%WS_OUT_FILE%"
+    del /f /q "%WS_OUT_FILE%" >nul 2>&1
+)
+if not defined FOUND_REL exit /b 1
+call :try_release_root "%FOUND_REL%"
+exit /b %ERRORLEVEL%
+
 :resolve_release_layout
 if defined RELEASE_DIR (
     set "RELEASE_DIR=%RELEASE_DIR:"=%"
-    call :try_release_root "%RELEASE_DIR%"
-    if not errorlevel 1 exit /b 0
-    call :try_release_root "%RELEASE_DIR%\.."
-    if not errorlevel 1 exit /b 0
-    call :try_release_root "%RELEASE_DIR%\SharkyWoA-sheng"
-    if not errorlevel 1 exit /b 0
-    call :try_release_root "%RELEASE_DIR%\SharkyWoA-sheng-installer-v1.1.7"
+    call :find_release_via_py "%RELEASE_DIR%"
     if not errorlevel 1 exit /b 0
     echo [ERROR] Invalid --release-dir: "%RELEASE_DIR%"
     echo         Expected installer\generate_payload.py, installer\gen_dual_gpt.py, dist\UEFI-sheng.img, and dist\drivers.
@@ -844,19 +878,7 @@ call :try_release_root "%SCRIPT_DIR%.."
 if not errorlevel 1 exit /b 0
 call :try_release_root "%SCRIPT_DIR%."
 if not errorlevel 1 exit /b 0
-call :try_release_root "%SCRIPT_DIR%SharkyWoA-sheng-1.1.7"
-if not errorlevel 1 exit /b 0
-call :try_release_root "%SCRIPT_DIR%SharkyWoA-sheng-1.1.7\SharkyWoA-sheng"
-if not errorlevel 1 exit /b 0
-call :try_release_root "%SCRIPT_DIR%SharkyWoA-sheng-v1.1.7"
-if not errorlevel 1 exit /b 0
-call :try_release_root "%SCRIPT_DIR%SharkyWoA-sheng-installer-v1.1.7"
-if not errorlevel 1 exit /b 0
-call :try_release_root "%SCRIPT_DIR%SharkyWoA-sheng-installer-v1.1.7\SharkyWoA-sheng"
-if not errorlevel 1 exit /b 0
-call :try_release_root "%SCRIPT_DIR%SharkyWoA-sheng"
-if not errorlevel 1 exit /b 0
-call :try_release_root "%SCRIPT_DIR%SharkyWoA-sheng\SharkyWoA-sheng"
+call :find_release_via_py ""
 if not errorlevel 1 exit /b 0
 
 echo.
@@ -873,11 +895,7 @@ set "MANUAL_REL="
 set /p "MANUAL_REL=Or paste/drag the extracted SharkyWoA-sheng folder path now: "
 if not defined MANUAL_REL exit /b 1
 set "MANUAL_REL=%MANUAL_REL:"=%"
-call :try_release_root "%MANUAL_REL%"
-if not errorlevel 1 exit /b 0
-call :try_release_root "%MANUAL_REL%\.."
-if not errorlevel 1 exit /b 0
-call :try_release_root "%MANUAL_REL%\SharkyWoA-sheng"
+call :find_release_via_py "%MANUAL_REL%"
 if not errorlevel 1 exit /b 0
 echo [ERROR] Could not find SharkyWoA release files under: "%MANUAL_REL%"
 exit /b 1
@@ -889,7 +907,21 @@ if "%ISO_SRC_CHOICE%"=="1" (
     exit /b 0
 )
 if "%ISO_SRC_CHOICE%"=="2" (
-    set /p "ISO_PATH=Enter full path to local Windows 11 ARM64 ISO: "
+    set "WS_SCRIPT_DIR=%SCRIPT_DIR%"
+    set "WS_ORIG_CWD=%CD%"
+    set "WS_REPO_ROOT=%REPO_ROOT%"
+    set "WS_WORK_DIR=%WORK_DIR%"
+    set "WS_OUT_FILE=%TEMP%\winsheng_iso_%RANDOM%_%RANDOM%.txt"
+    if exist "%WS_OUT_FILE%" del /f /q "%WS_OUT_FILE%" >nul 2>&1
+    call :run_py_helper pick-iso
+    if errorlevel 1 (
+        if exist "%WS_OUT_FILE%" del /f /q "%WS_OUT_FILE%" >nul 2>&1
+        exit /b 1
+    )
+    if exist "%WS_OUT_FILE%" (
+        set /p ISO_PATH=<"%WS_OUT_FILE%"
+        del /f /q "%WS_OUT_FILE%" >nul 2>&1
+    )
     exit /b 0
 )
 echo [ERROR] Invalid choice "%ISO_SRC_CHOICE%". Enter 1 for Microsoft CDN auto-download or 2 for local ISO.
@@ -992,6 +1024,27 @@ if /i "%REPART_IN%"=="no" (
     exit /b 0
 )
 echo [ERROR] Invalid choice "%REPART_IN%". Enter Y or N.
+exit /b 1
+
+:resolve_wipe_choice
+if not defined WIPE_IN set "WIPE_IN=N"
+if /i "%WIPE_IN%"=="y" (
+    set "WIPE_USERDATA=yes"
+    exit /b 0
+)
+if /i "%WIPE_IN%"=="yes" (
+    set "WIPE_USERDATA=yes"
+    exit /b 0
+)
+if /i "%WIPE_IN%"=="n" (
+    set "WIPE_USERDATA=no"
+    exit /b 0
+)
+if /i "%WIPE_IN%"=="no" (
+    set "WIPE_USERDATA=no"
+    exit /b 0
+)
+echo [ERROR] Invalid choice "%WIPE_IN%". Enter Y or N.
 exit /b 1
 
 :resolve_flash_uefi_choice
@@ -1164,6 +1217,8 @@ exit /b 0
 
 goto :eof
 #===WINSHENG_HOST_HELPER_PY===
+from __future__ import annotations
+
 import os
 import re
 import shutil
@@ -1195,6 +1250,138 @@ def _rmtree_force(root: Path) -> None:
     shutil.rmtree(root, ignore_errors=False)
 
 
+def _console_encoding() -> str:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            cp = ctypes.windll.kernel32.GetConsoleCP()
+            if cp:
+                return f"cp{cp}"
+        except Exception:
+            pass
+        return "mbcs"
+    return "utf-8"
+
+
+def _write_cmd_out(out_path: str, text: str) -> None:
+    enc = _console_encoding()
+    Path(out_path).write_bytes((text + "\r\n").encode(enc, errors="replace"))
+
+
+def _is_valid_release_root(p: Path) -> bool:
+    return (
+        (p / "installer" / "generate_payload.py").is_file()
+        and (p / "installer" / "gen_dual_gpt.py").is_file()
+        and (p / "dist" / "UEFI-sheng.img").is_file()
+        and (p / "dist" / "drivers").is_dir()
+    )
+
+
+def _release_ver_key(name: str) -> tuple:
+    m = re.search(r"v?(\d+(?:\.\d+)+)", name, re.I)
+    if m:
+        nums = tuple(int(x) for x in m.group(1).split("."))
+        return (1, nums, name.lower())
+    return (0, (), name.lower())
+
+
+def _scan_release_base(base: Path) -> Path | None:
+    if not base.is_dir():
+        return None
+    for cand in (base, base.parent):
+        if _is_valid_release_root(cand):
+            return cand.resolve()
+    try:
+        entries = [d for d in base.iterdir() if d.is_dir() and d.name.lower().startswith("sharkywoa-sheng")]
+    except OSError:
+        entries = []
+    entries.sort(key=lambda d: _release_ver_key(d.name), reverse=True)
+    for d in entries:
+        for cand in (d, d / "SharkyWoA-sheng"):
+            if _is_valid_release_root(cand):
+                return cand.resolve()
+    return None
+
+
+def cmd_find_release() -> int:
+    rel_dir = os.environ.get("WS_RELEASE_DIR", "").strip().strip('"')
+    script_dir = os.environ.get("WS_SCRIPT_DIR", "").strip().strip('"')
+    orig_cwd = os.environ.get("WS_ORIG_CWD", "").strip().strip('"')
+    out_file = os.environ["WS_OUT_FILE"].strip().strip('"')
+
+    found: Path | None = None
+    if rel_dir:
+        found = _scan_release_base(Path(rel_dir))
+    else:
+        for raw in (script_dir, orig_cwd):
+            if not raw:
+                continue
+            found = _scan_release_base(Path(raw))
+            if found:
+                break
+    if not found:
+        return 1
+    _write_cmd_out(out_file, str(found))
+    return 0
+
+
+def cmd_pick_iso() -> int:
+    script_dir = os.environ.get("WS_SCRIPT_DIR", "").strip().strip('"')
+    orig_cwd = os.environ.get("WS_ORIG_CWD", "").strip().strip('"')
+    repo_root = os.environ.get("WS_REPO_ROOT", "").strip().strip('"')
+    work_dir = os.environ.get("WS_WORK_DIR", "").strip().strip('"')
+    out_file = os.environ["WS_OUT_FILE"].strip().strip('"')
+
+    search_dirs: list[Path] = []
+    for raw in (script_dir, orig_cwd, repo_root, work_dir):
+        if raw:
+            p = Path(raw)
+            search_dirs.append(p)
+            if raw == repo_root:
+                search_dirs.append(p.parent)
+
+    seen: set[str] = set()
+    found: list[Path] = []
+    for d in search_dirs:
+        if not d.is_dir():
+            continue
+        try:
+            for item in d.iterdir():
+                if item.is_file() and item.suffix.lower() == ".iso":
+                    rp = item.resolve()
+                    key = str(rp).lower()
+                    if key not in seen:
+                        seen.add(key)
+                        found.append(rp)
+        except OSError:
+            pass
+
+    found.sort(key=lambda p: (p.name.lower(), str(p).lower()))
+    if found:
+        print("", flush=True)
+        print("Found local ISO file(s):", flush=True)
+        for idx, f in enumerate(found, 1):
+            try:
+                sz_gib = f.stat().st_size / (1024 ** 3)
+                sz_txt = f"{sz_gib:.2f} GiB"
+            except OSError:
+                sz_txt = "?"
+            print(f"  {idx}) {f.name} ({sz_txt}) [{f}]", flush=True)
+        ans = input(f"Enter number [1-{len(found)}] or full ISO path (default 1): ").strip()
+        if not ans:
+            chosen = str(found[0])
+        elif ans.isdigit() and 1 <= int(ans) <= len(found):
+            chosen = str(found[int(ans) - 1])
+        else:
+            chosen = ans.strip().strip('"')
+        print(f"[OK] Selected local ISO: {chosen}", flush=True)
+    else:
+        chosen = input("Enter full path to local Windows 11 ARM64 ISO: ").strip().strip('"')
+
+    _write_cmd_out(out_file, chosen)
+    return 0
+
+
 def _select_edition(editions: list[dict], req_idx_str: str, non_interactive: bool) -> dict:
     if not editions:
         raise RuntimeError("No Windows images found inside install WIM/ESD!")
@@ -1215,22 +1402,39 @@ def _select_edition(editions: list[dict], req_idx_str: str, non_interactive: boo
         print(f"[OK] Single-edition ISO detected; auto-selected Index {ed['index']} ({ed['name']}).", flush=True)
         return ed
 
-    pro = next((e for e in editions if e.get("flags", "").lower() == "professional"), None)
-    if not pro:
+    rec = next((e for e in editions if e.get("flags", "").lower() == "professional"), None)
+    if not rec:
         for e in editions:
             nm = e["name"]
             if (
                 re.search(r"Windows 11 Pro($|\s*\()|Pro$|\u4e13\u4e1a\u7248$", nm, re.I)
                 and not re.search(r"Education|Workstation|Pro N|\u6559\u80b2|\u5de5\u4f5c\u7ad9", nm, re.I)
             ):
-                pro = e
+                rec = e
                 break
-    default_ed = pro or editions[0]
+    if not rec:
+        rec = next((e for e in editions if e.get("flags", "").lower() == "iotenterprises"), None)
+    if not rec:
+        for e in editions:
+            nm = e["name"]
+            if re.search(r"IoT", nm, re.I) and re.search(r"LTSC", nm, re.I) and not re.search(r"LTSC\s+N\b|\bN\s+LTSC\b", nm, re.I):
+                rec = e
+                break
+    if not rec:
+        rec = next((e for e in editions if e.get("flags", "").lower() == "enterprises"), None)
+    if not rec:
+        for e in editions:
+            nm = e["name"]
+            if re.search(r"LTSC", nm, re.I) and not re.search(r"LTSC\s+N\b|\bN\s+LTSC\b", nm, re.I):
+                rec = e
+                break
+
+    default_ed = rec or editions[0]
     if non_interactive:
         print(f"[OK] Auto-selected Index {default_ed['index']} ({default_ed['name']}).", flush=True)
         return default_ed
 
-    ans = input(f"Select Windows edition index [default {default_ed['index']}]: ").strip()
+    ans = input(f"Select Windows edition index [default {default_ed['index']} = {default_ed['name']}]: ").strip()
     if not ans:
         return default_ed
     if ans.isdigit() and int(ans) in by_idx:
@@ -1978,6 +2182,10 @@ def cmd_build_stage() -> int:
 
 def _main() -> int:
     subcmd = sys.argv[2].strip().lower() if len(sys.argv) > 2 else ""
+    if subcmd == "find-release":
+        return cmd_find_release()
+    if subcmd == "pick-iso":
+        return cmd_pick_iso()
     if subcmd == "extract-iso":
         return cmd_extract_iso()
     if subcmd == "sync-locale":

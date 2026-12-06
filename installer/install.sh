@@ -8,9 +8,11 @@ export COPYFILE_DISABLE=1
 export PATH="/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:$PATH"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+RELEASE_DIR=""
+REPO_ROOT=""
+INSTALLER_DIR=""
 UEFI_IMG="${UEFI_IMG:-}"
-WORK_DIR="${WORK_DIR:-$REPO_ROOT/out_installer}"
+WORK_DIR_OVERRIDE="${WORK_DIR:-}"
 
 # Official Microsoft static CDN for Windows 11 ARM64 (en-US, multi-edition, 6.80 GiB)
 DEFAULT_WIN11_ISO_URL="https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENT_CONSUMER_A64FRE_en-us.iso"
@@ -22,18 +24,20 @@ RAM_GB=""
 MODE=""
 WIN_GB=""
 REPARTITION=""
+WIPE_USERDATA=""
 WIN_USER=""
 WIN_PASS=""
 ISO_PATH=""
 AUTO_DOWNLOAD_ISO=0
 FLASH_UEFI=""
-WIM_INDEX=3
+WIM_INDEX=0
 NON_INTERACTIVE=0
 SKIP_FLASH=0
 
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
+  --release-dir <dir>       Path to extracted SharkyWoA-sheng folder (default: auto-detect)
   --action install|update-drivers
                             Action: fresh install or update all drivers + UEFI (default: interactive prompt)
   --update-drivers          Shorthand for --action update-drivers (update all drivers + UEFI)
@@ -41,11 +45,12 @@ Usage: ./install.sh [options]
   --mode dual|single        Layout mode (default: interactive prompt)
   --win-gb <GB>             Windows partition size in GB for dual-boot fresh install (default: 64)
   --repartition yes|no      Resize userdata in dual-boot fresh install (default: yes)
+  --wipe-userdata yes|no    Erase Android userdata+metadata after shrinking GPT (default: no)
   --user <username>         Windows local administrator username (default: sheng)
   --pass <password>         Windows password (empty allowed for auto-logon)
   --iso <path/to/win11.iso> Path to local Windows 11 ARM64 ISO (if omitted, can auto-download en-US from Microsoft CDN)
   --download-iso            Automatically download official en-US Windows 11 ARM64 ISO from Microsoft CDN
-  --index <N>               WIM edition index for fresh install (default: 3 = Windows 11 Pro)
+  --index <N>               WIM edition index for fresh install (default: auto-detect Pro / IoT Enterprise LTSC from ISO)
   --uefi <path/to/uefi.img> Override UEFI image (default: dist/UEFI-sheng.img or dist/UEFI-sheng-12gb.img)
   --flash-uefi auto|yes|no  UEFI flash mode:
                               auto = (default for update-drivers) auto-detect & update existing UEFI slot in-place inside WinPE (NEVER overwrites HyperOS)
@@ -58,12 +63,14 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --release-dir) RELEASE_DIR="$2"; shift 2 ;;
     --action) ACTION="$2"; shift 2 ;;
     --update-drivers) ACTION="update-drivers"; shift ;;
     --ram) RAM_GB="$2"; shift 2 ;;
     --mode) MODE="$2"; shift 2 ;;
     --win-gb) WIN_GB="$2"; shift 2 ;;
     --repartition) REPARTITION="$2"; shift 2 ;;
+    --wipe-userdata) WIPE_USERDATA="$2"; shift 2 ;;
     --user) WIN_USER="$2"; shift 2 ;;
     --pass) WIN_PASS="$2"; shift 2 ;;
     --iso) ISO_PATH="$2"; shift 2 ;;
@@ -96,6 +103,139 @@ if [[ "$SKIP_FLASH" == "0" ]] && ! command -v mkfs.vfat >/dev/null 2>&1 && ! com
   exit 1
 fi
 
+resolve_release_root() {
+  python3 - "$RELEASE_DIR" "$SCRIPT_DIR" "$PWD" <<'PYEOF'
+from __future__ import annotations
+import re, sys
+from pathlib import Path
+
+rel_arg, script_dir, cwd = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def is_valid_root(p: Path) -> bool:
+    return (
+        (p / "installer" / "generate_payload.py").is_file()
+        and (p / "installer" / "gen_dual_gpt.py").is_file()
+        and (p / "dist" / "UEFI-sheng.img").is_file()
+        and (p / "dist" / "drivers").is_dir()
+    )
+
+def ver_key(name: str) -> tuple:
+    m = re.search(r"v?(\d+(?:\.\d+)+)", name, re.I)
+    if m:
+        nums = tuple(int(x) for x in m.group(1).split("."))
+        return (1, nums, name.lower())
+    return (0, (), name.lower())
+
+def scan_base(base: Path) -> Path | None:
+    if not base.is_dir():
+        return None
+    for cand in (base, base.parent):
+        if is_valid_root(cand):
+            return cand.resolve()
+    matched = []
+    try:
+        entries = [d for d in base.iterdir() if d.is_dir() and d.name.lower().startswith("sharkywoa-sheng")]
+    except OSError:
+        entries = []
+    entries.sort(key=lambda d: ver_key(d.name), reverse=True)
+    for d in entries:
+        for cand in (d, d / "SharkyWoA-sheng"):
+            if is_valid_root(cand):
+                return cand.resolve()
+    return None
+
+if rel_arg:
+    found = scan_base(Path(rel_arg).expanduser())
+    if found:
+        print(found)
+        raise SystemExit(0)
+    raise SystemExit(1)
+
+for base in (Path(script_dir), Path(cwd)):
+    found = scan_base(base)
+    if found:
+        print(found)
+        raise SystemExit(0)
+raise SystemExit(1)
+PYEOF
+}
+
+if ! REPO_ROOT="$(resolve_release_root)"; then
+  echo "[ERROR] SharkyWoA release files were not found!"
+  echo "        Keep install.sh inside SharkyWoA-sheng/installer/ or pass --release-dir <extracted_folder>."
+  exit 1
+fi
+INSTALLER_DIR="$REPO_ROOT/installer"
+WORK_DIR="${WORK_DIR_OVERRIDE:-$REPO_ROOT/out_installer}"
+echo "[OK] Release root : $REPO_ROOT"
+
+pick_local_iso() {
+  local iso_list=()
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && iso_list+=("$line")
+  done < <(python3 - "$SCRIPT_DIR" "$PWD" "$REPO_ROOT" "$(dirname "$REPO_ROOT")" "$WORK_DIR" <<'PYEOF'
+import sys
+from pathlib import Path
+
+seen = set()
+found = []
+for raw in sys.argv[1:]:
+    if not raw:
+        continue
+    d = Path(raw)
+    if not d.is_dir():
+        continue
+    try:
+        for p in d.iterdir():
+            if p.is_file() and p.suffix.lower() == ".iso":
+                rp = p.resolve()
+                key = str(rp).lower()
+                if key not in seen:
+                    seen.add(key)
+                    found.append(rp)
+    except OSError:
+        pass
+
+found.sort(key=lambda p: (p.name.lower(), str(p).lower()))
+for p in found:
+    print(p)
+PYEOF
+  )
+
+  if [[ "${#iso_list[@]}" -gt 0 ]]; then
+    echo ""
+    echo "Found local ISO file(s) / 检测到本地 ISO 镜像:"
+    local idx=1
+    for f in "${iso_list[@]}"; do
+      local sz_gib
+      sz_gib="$(python3 -c 'import os,sys; print(f"{os.path.getsize(sys.argv[1])/(1024**3):.2f} GiB")' "$f" 2>/dev/null || echo "?")"
+      echo "  ${idx}) $(basename "$f") (${sz_gib}) [${f}]"
+      idx=$((idx + 1))
+    done
+    local sel=""
+    read -rp "Enter number [1-${#iso_list[@]}] or full ISO path (default 1): " sel
+    sel="${sel:-1}"
+    if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#iso_list[@]} )); then
+      ISO_PATH="${iso_list[$((sel - 1))]}"
+      echo "[OK] Selected local ISO: $ISO_PATH"
+    else
+      sel="${sel%\"}"
+      sel="${sel#\"}"
+      sel="${sel%\'}"
+      sel="${sel#\'}"
+      ISO_PATH="${sel/#\~/$HOME}"
+    fi
+  else
+    local raw_iso=""
+    read -rp "Enter path to local Windows 11 ARM64 ISO: " raw_iso
+    raw_iso="${raw_iso%\"}"
+    raw_iso="${raw_iso#\"}"
+    raw_iso="${raw_iso%\'}"
+    raw_iso="${raw_iso#\'}"
+    ISO_PATH="${raw_iso/#\~/$HOME}"
+  fi
+}
+
 if [[ "$NON_INTERACTIVE" == "0" ]]; then
   if [[ -z "$ISO_PATH" && "$AUTO_DOWNLOAD_ISO" == "0" ]]; then
     echo ""
@@ -106,7 +246,7 @@ if [[ "$NON_INTERACTIVE" == "0" ]]; then
     read -rp "Enter choice [1/2] (default 1): " iso_src_choice
     case "${iso_src_choice:-1}" in
       1) AUTO_DOWNLOAD_ISO=1 ;;
-      2) read -rp "Enter path to local Windows 11 ARM64 ISO: " ISO_PATH ;;
+      2) pick_local_iso ;;
       *) echo "[ERROR] Invalid choice"; exit 1 ;;
     esac
   fi
@@ -167,6 +307,10 @@ if [[ "$NON_INTERACTIVE" == "0" ]]; then
       if [[ "$REPARTITION" == "yes" && -z "$WIN_GB" ]]; then
         read -rp "Enter Windows partition size in GB (min 32, default 64): " WIN_GB
         WIN_GB="${WIN_GB:-64}"
+      fi
+      if [[ "$REPARTITION" == "yes" && -z "$WIPE_USERDATA" ]]; then
+        read -rp "Erase shrunk Android userdata + metadata? / 是否同步清空缩容后的安卓 userdata+metadata? [y/N] (default N, 单系统切回双系统请选 y): " wu
+        [[ "${wu:-N}" =~ ^[Yy]$ ]] && WIPE_USERDATA="yes" || WIPE_USERDATA="no"
       fi
     fi
 
@@ -269,6 +413,11 @@ if [[ "$ACTION" == "update-drivers" ]]; then
 else
   REPARTITION="${REPARTITION:-yes}"
 fi
+WIPE_USERDATA="${WIPE_USERDATA:-no}"
+if [[ "$WIPE_USERDATA" != "yes" && "$WIPE_USERDATA" != "no" ]]; then
+  echo "[ERROR] Invalid --wipe-userdata '$WIPE_USERDATA' (expected 'yes' or 'no')."
+  exit 1
+fi
 WIN_GB="${WIN_GB:-64}"
 WIN_USER="${WIN_USER:-sheng}"
 if [[ "$ACTION" == "update-drivers" ]]; then
@@ -303,9 +452,10 @@ echo "  RAM / UEFI  : ${RAM_GB}GB ($(basename "$UEFI_IMG"))"
 echo "  UEFI Flash  : $UEFI_FLASH_DESC"
 echo "  Mode        : $MODE"
 if [[ "$ACTION" == "install" ]]; then
-  [[ "$MODE" == "dual" ]] && echo "  Repartition : $REPARTITION (Windows = ${WIN_GB} GB, ESP = 300 MiB)"
+  [[ "$MODE" == "dual" ]] && echo "  Repartition : $REPARTITION (Windows = ${WIN_GB} GB, ESP = 300 MiB, WipeUserdata = $WIPE_USERDATA)"
   echo "  Username    : $WIN_USER"
   echo "  Password    : $([[ -z "$WIN_PASS" ]] && echo '<empty / auto-logon>' || echo '********')"
+  echo "  WIM Index   : $([[ "$WIM_INDEX" == "0" ]] && echo '<auto-detect Pro / IoT Enterprise LTSC from ISO>' || echo "$WIM_INDEX")"
 else
   echo "  Data Safety : Existing Windows partition & Android userdata will NOT be formatted"
 fi
@@ -315,7 +465,7 @@ echo ""
 rm -rf "$WORK_DIR/payload"
 STAGE_IMG="$WORK_DIR/winstage.img"
 GEN_ARGS=(
-  "$SCRIPT_DIR/generate_payload.py"
+  "$INSTALLER_DIR/generate_payload.py"
   --action "$ACTION"
   --mode "$MODE"
   --win-gb "$WIN_GB"
@@ -324,6 +474,9 @@ GEN_ARGS=(
   --index "$WIM_INDEX"
   --out "$WORK_DIR/payload"
 )
+if [[ "$NON_INTERACTIVE" == "1" ]]; then
+  GEN_ARGS+=(--non-interactive)
+fi
 if [[ -n "$ISO_PATH" ]]; then
   GEN_ARGS+=(--iso "$ISO_PATH")
 else
@@ -364,13 +517,18 @@ if [[ "$ACTION" == "install" && "$MODE" == "dual" && "$REPARTITION" == "yes" ]];
     echo "[ERROR] Could not read partition-size:userdata from fastboot!"
     exit 1
   fi
-  python3 "$SCRIPT_DIR/gen_dual_gpt.py" --userdata-size "$UDATA_SZ" --win-gb "$WIN_GB" --out "$WORK_DIR/gpt_both0_dual.bin"
+  python3 "$INSTALLER_DIR/gen_dual_gpt.py" --userdata-size "$UDATA_SZ" --win-gb "$WIN_GB" --out "$WORK_DIR/gpt_both0_dual.bin"
   fastboot -s "$SERIAL" flash partition:0 "$WORK_DIR/gpt_both0_dual.bin"
   fastboot -s "$SERIAL" reboot bootloader
   sleep 4
   until fastboot -s "$SERIAL" getvar product 2>&1 | grep -q "product:"; do
     sleep 1
   done
+  if [[ "$WIPE_USERDATA" == "yes" ]]; then
+    echo "[STEP 2b/4] Erasing shrunk Android userdata & metadata (--wipe-userdata=yes)..."
+    fastboot -s "$SERIAL" erase userdata
+    fastboot -s "$SERIAL" erase metadata
+  fi
   echo "[OK] Dual-Boot GPT active (winesp + winstage + win11 verified in Fastboot)!"
 else
   echo "[STEP 2/4] Skipping GPT repartition (action=$ACTION, mode=$MODE, repartition=$REPARTITION)."
@@ -384,7 +542,7 @@ if [[ "$MODE" == "single" ]]; then
 fi
 echo "[STEP 3/4] Flashing 4K-sector FAT32 WinPE image to '$TARGET_STAGE_PART', then clearing previous ESP ('$TARGET_ESP_PART')..."
 fastboot -s "$SERIAL" erase "$TARGET_STAGE_PART" || true
-python3 "$SCRIPT_DIR/flash_raw_sparse.py" --serial "$SERIAL" --partition "$TARGET_STAGE_PART" --image "$STAGE_IMG"
+python3 "$INSTALLER_DIR/flash_raw_sparse.py" --serial "$SERIAL" --partition "$TARGET_STAGE_PART" --image "$STAGE_IMG"
 rm -f "$STAGE_IMG"
 # Erase previous ESP ONLY after winstage has flashed cleanly so UEFI boots WinPE on winstage
 # while never leaving the device unbootable if flashing is interrupted.

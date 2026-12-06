@@ -17,11 +17,13 @@ import argparse
 import hashlib
 import html
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -618,7 +620,87 @@ def inject_winpe_scripts(
         print(f"[OK] Injected {' + '.join(injected)} into boot.wim index {idx}")
 
 
-def extract_and_split_iso(iso_path: Path, out_dir: Path, winpe_only: bool = False) -> None:
+def _select_edition(editions: list[dict], req_idx: int, non_interactive: bool) -> dict:
+    if not editions:
+        raise RuntimeError("No Windows images found inside install WIM/ESD!")
+    print("[INFO] Available Windows editions in ISO:", flush=True)
+    for ed in editions:
+        sku = f" [SKU={ed['flags']}]" if ed.get("flags") else ""
+        print(f"  Index {ed['index']}: {ed['name']}{sku}", flush=True)
+    by_idx = {ed["index"]: ed for ed in editions}
+    if req_idx > 0:
+        if req_idx not in by_idx:
+            valid = ", ".join(str(k) for k in sorted(by_idx))
+            raise RuntimeError(f"Requested --index {req_idx} does not exist. Valid indices: {valid}")
+        print(f"[OK] Using user-requested Index {req_idx} ({by_idx[req_idx]['name']}).", flush=True)
+        return by_idx[req_idx]
+    if len(editions) == 1:
+        ed = editions[0]
+        print(f"[OK] Single-edition ISO detected; auto-selected Index {ed['index']} ({ed['name']}).", flush=True)
+        return ed
+
+    rec = next((e for e in editions if e.get("flags", "").lower() == "professional"), None)
+    if not rec:
+        for e in editions:
+            nm = e["name"]
+            if (
+                re.search(r"Windows 11 Pro($|\s*\()|Pro$|\u4e13\u4e1a\u7248$", nm, re.I)
+                and not re.search(r"Education|Workstation|Pro N|\u6559\u80b2|\u5de5\u4f5c\u7ad9", nm, re.I)
+            ):
+                rec = e
+                break
+    # LTSC ISOs have no Pro edition; prefer IoT Enterprise LTSC (non-N), then Enterprise LTSC (non-N)
+    if not rec:
+        rec = next((e for e in editions if e.get("flags", "").lower() == "iotenterprises"), None)
+    if not rec:
+        for e in editions:
+            nm = e["name"]
+            if re.search(r"IoT", nm, re.I) and re.search(r"LTSC", nm, re.I) and not re.search(r"LTSC\s+N\b|\bN\s+LTSC\b", nm, re.I):
+                rec = e
+                break
+    if not rec:
+        rec = next((e for e in editions if e.get("flags", "").lower() == "enterprises"), None)
+    if not rec:
+        for e in editions:
+            nm = e["name"]
+            if re.search(r"LTSC", nm, re.I) and not re.search(r"LTSC\s+N\b|\bN\s+LTSC\b", nm, re.I):
+                rec = e
+                break
+
+    default_ed = rec or editions[0]
+    if non_interactive or not sys.stdin.isatty():
+        print(f"[OK] Auto-selected Index {default_ed['index']} ({default_ed['name']}).", flush=True)
+        return default_ed
+
+    ans = input(f"Select Windows edition index [default {default_ed['index']} = {default_ed['name']}]: ").strip()
+    if not ans:
+        return default_ed
+    if ans.isdigit() and int(ans) in by_idx:
+        return by_idx[int(ans)]
+    valid = ", ".join(str(k) for k in sorted(by_idx))
+    raise RuntimeError(f"Invalid edition index {ans!r}. Valid indices: {valid}")
+
+
+def _sync_unattend_locale(unattend_path: Path, locale: str) -> None:
+    if not locale or not unattend_path.is_file():
+        return
+    txt = unattend_path.read_text(encoding="utf-8")
+    txt2 = re.sub(
+        r"<(InputLocale|SystemLocale|UILanguage|UserLocale)>[^<]+</\1>",
+        lambda m: f"<{m.group(1)}>{locale}</{m.group(1)}>",
+        txt,
+    )
+    unattend_path.write_text(txt2, encoding="utf-8")
+    print(f"[OK] Synced unattend.xml locale -> {locale}")
+
+
+def extract_and_split_iso(
+    iso_path: Path,
+    out_dir: Path,
+    winpe_only: bool = False,
+    req_index: int = 0,
+    non_interactive: bool = False,
+) -> tuple[int, str]:
     wimlib = shutil.which("wimlib-imagex")
     if not wimlib:
         raise FileNotFoundError("wimlib-imagex not found!")
@@ -681,17 +763,61 @@ def extract_and_split_iso(iso_path: Path, out_dir: Path, winpe_only: bool = Fals
 
         if winpe_only:
             print("[OK] WinPE-only ISO extraction complete (skipped install.wim split for driver-only update).")
-            return
+            return (req_index if req_index > 0 else 1), ""
 
-        # Split install.wim / install.esd into FAT32-safe 3500 MiB SWM files
-        iso_install = mount_dir / "sources" / "install.wim"
-        if not iso_install.is_file():
-            iso_install = mount_dir / "sources" / "install.esd"
-        if not iso_install.is_file():
+        # Inspect editions & default locale from install.wim / install.esd
+        iso_wim = mount_dir / "sources" / "install.wim"
+        iso_esd = mount_dir / "sources" / "install.esd"
+        iso_install = iso_wim if iso_wim.is_file() else (iso_esd if iso_esd.is_file() else None)
+        if not iso_install:
             raise FileNotFoundError(f"Missing sources/install.wim or install.esd inside {iso_path}")
-        print(f"[INFO] Splitting {iso_install.name} into FAT32-safe 3500 MiB .swm chunks...")
-        subprocess.check_call([wimlib, "split", str(iso_install), str(src_dir / "install.swm"), "3500"])
-        print("[OK] ISO extraction & SWM split complete.")
+
+        editions: list[dict] = []
+        xml_fd, xml_name = tempfile.mkstemp(prefix="winsheng_wim_", suffix=".xml")
+        os.close(xml_fd)
+        xml_path = Path(xml_name)
+        try:
+            subprocess.check_call([wimlib, "info", str(iso_install), "--extract-xml", str(xml_path)])
+            raw_xml = xml_path.read_bytes()
+            if raw_xml.startswith(b"\xff\xfe"):
+                xml_txt = raw_xml.decode("utf-16")
+            else:
+                xml_txt = raw_xml.decode("utf-8-sig", errors="replace")
+            xroot = ET.fromstring(xml_txt)
+            for im in xroot.findall("IMAGE"):
+                idx_num = int(im.attrib["INDEX"])
+                name = (im.findtext("NAME") or im.findtext("DISPLAYNAME") or f"Image {idx_num}").strip()
+                flags = (im.findtext("FLAGS") or "").strip()
+                def_lang = (im.findtext("WINDOWS/LANGUAGES/DEFAULT") or "").strip()
+                editions.append({"index": idx_num, "name": name, "flags": flags, "def_lang": def_lang})
+        finally:
+            xml_path.unlink(missing_ok=True)
+
+        chosen = _select_edition(editions, req_index, non_interactive)
+        detected_locale = chosen["def_lang"] if re.match(r"^[a-z]{2}-[A-Z]{2}$", chosen["def_lang"]) else ""
+        if detected_locale:
+            print(f"[INFO] Detected ISO default locale: {detected_locale}")
+
+        eff_idx = chosen["index"]
+        split_bytes = 3500 * 1024 * 1024
+        if iso_wim.is_file():
+            if iso_wim.stat().st_size > split_bytes:
+                print(f"[INFO] Splitting {iso_wim.name} into FAT32-safe 3500 MiB .swm chunks...")
+                subprocess.check_call([wimlib, "split", str(iso_wim), str(src_dir / "install.swm"), "3500"])
+            else:
+                print(f"[INFO] Copying {iso_wim.name} directly (fits under FAT32 3500 MiB threshold)...")
+                shutil.copy2(iso_wim, src_dir / "install.wim")
+                os.chmod(src_dir / "install.wim", 0o644)
+        else:
+            print(f"[INFO] ISO contains install.esd; exporting index {eff_idx} to WIM before FAT32 split...")
+            exp_wim = src_dir / "install.wim"
+            subprocess.check_call([wimlib, "export", str(iso_esd), str(eff_idx), str(exp_wim), "--compress=LZX"])
+            eff_idx = 1
+            if exp_wim.stat().st_size > split_bytes:
+                subprocess.check_call([wimlib, "split", str(exp_wim), str(src_dir / "install.swm"), "3500"])
+                exp_wim.unlink(missing_ok=True)
+        print(f"[OK] ISO extraction complete (effective WIM index={eff_idx}).")
+        return eff_idx, detected_locale
     finally:
         if mounted:
             if sys.platform == "darwin":
@@ -826,7 +952,8 @@ def main() -> int:
     ap.add_argument("--win-part", type=int, default=0, help="GPT partition number for WIN11 (0=auto: 32 dual / 29 single)")
     ap.add_argument("--username", default="sheng", help="Windows local administrator username")
     ap.add_argument("--password", default="", help="Windows password (empty allowed for auto-logon)")
-    ap.add_argument("--index", type=int, default=3, help="WIM image index (default 3 = Windows 11 Pro)")
+    ap.add_argument("--index", type=int, default=0, help="WIM image index (0=auto-detect Pro / IoT Enterprise LTSC from ISO)")
+    ap.add_argument("--non-interactive", action="store_true", help="Auto-pick recommended edition without interactive prompt")
     ap.add_argument("--iso", type=Path, default=None, help="Path to Windows 11 26H2 ARM64 ISO")
     ap.add_argument("--uefi-img", type=Path, default=None, help="Optional UEFI image to bundle for safe in-place UEFI boot slot update inside WinPE")
     ap.add_argument("--out", type=Path, required=True, help="Output payload directory")
@@ -844,8 +971,8 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Generate unattend.xml (only needed for fresh install)
+    unattend_path = out_dir / "unattend.xml"
     if args.action == "install":
-        unattend_path = out_dir / "unattend.xml"
         unattend_path.write_text(generate_unattend_xml(args.username, args.password), encoding="utf-8")
         print(f"[OK] Generated {unattend_path} (user='{args.username}', password={'<empty>' if not args.password else '***'})")
 
@@ -856,8 +983,9 @@ def main() -> int:
         cert_sha1, cert_blob_hex = _build_windows_cert_reg_blob(cert_candidates[0])
         print(f"[OK] Offline cert trust prepared: {cert_candidates[0].name} (SHA1={cert_sha1})")
 
-    # 2b. Generate WinShengPeInstall.cmd & winpeshl.ini
+    # 2b. Prepare winpeshl.ini and initial WinShengPeInstall.cmd (updated with effective WIM index after ISO inspection)
     pe_cmd_path = out_dir / "WinShengPeInstall.cmd"
+    effective_index = args.index if args.index > 0 else 3
     if args.action == "update-drivers":
         pe_cmd_path.write_bytes(
             generate_pe_update_drivers_cmd(
@@ -866,13 +994,13 @@ def main() -> int:
         )
         (out_dir / "WinShengPeDrivers.id").write_text("update-drivers\n", encoding="ascii")
         print(f"[OK] Generated {pe_cmd_path} (action=update-drivers, mode={args.mode}, ESP=part{esp_part}, STAGE=part{stage_part}, WIN=part{win_part})")
-    else:
+    elif args.skip_iso:
         pe_cmd_path.write_bytes(
             generate_pe_install_cmd(
-                args.mode, esp_part, stage_part, win_part, args.index, cert_sha1, cert_blob_hex
+                args.mode, esp_part, stage_part, win_part, effective_index, cert_sha1, cert_blob_hex
             ).encode("ascii")
         )
-        print(f"[OK] Generated {pe_cmd_path} (action=install, mode={args.mode}, ESP=part{esp_part}, STAGE=part{stage_part}, WIN=part{win_part})")
+        print(f"[OK] Generated {pe_cmd_path} (action=install, mode={args.mode}, ESP=part{esp_part}, STAGE=part{stage_part}, WIN=part{win_part}, Index={effective_index})")
     winpeshl_path = out_dir / "winpeshl.ini"
     winpeshl_path.write_bytes(b"[LaunchApps]\r\n%SYSTEMDRIVE%\\Windows\\System32\\cmd.exe, \"/c X:\\WinShengPeInstall.cmd\"\r\n")
 
@@ -903,11 +1031,26 @@ def main() -> int:
         (ws_dir / "winsheng_e2e_stress.flag").write_text("1\n", encoding="ascii")
         print("[OK] Enabled unattended E2E stress soak flag (winsheng_e2e_stress.flag)")
 
-    # 4. Extract ISO (+ split SWM for clean install) + inject WinPE scripts if ISO provided
+    # 4. Extract ISO (+ inspect edition/locale & split SWM for clean install) + inject WinPE scripts if ISO provided
     if not args.skip_iso:
         if not args.iso or not args.iso.is_file():
             raise FileNotFoundError(f"Windows 11 26H2 ARM64 ISO not found: {args.iso}")
-        extract_and_split_iso(args.iso, out_dir, winpe_only=(args.action == "update-drivers"))
+        effective_index, detected_locale = extract_and_split_iso(
+            args.iso,
+            out_dir,
+            winpe_only=(args.action == "update-drivers"),
+            req_index=args.index,
+            non_interactive=args.non_interactive,
+        )
+        if args.action == "install":
+            pe_cmd_path.write_bytes(
+                generate_pe_install_cmd(
+                    args.mode, esp_part, stage_part, win_part, effective_index, cert_sha1, cert_blob_hex
+                ).encode("ascii")
+            )
+            print(f"[OK] Generated {pe_cmd_path} (action=install, mode={args.mode}, ESP=part{esp_part}, STAGE=part{stage_part}, WIN=part{win_part}, Index={effective_index})")
+            if detected_locale:
+                _sync_unattend_locale(unattend_path, detected_locale)
         gptfix_exe = repo_root / "dist" / "tools" / "WinShengGptFix.exe"
         uefiflash_exe = repo_root / "dist" / "tools" / "WinShengUefiFlash.exe"
         inject_winpe_scripts(
