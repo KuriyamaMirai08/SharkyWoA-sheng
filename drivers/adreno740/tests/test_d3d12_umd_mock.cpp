@@ -2466,7 +2466,8 @@ static void TestSuite3_HeapResourcePrimaryAndOpen(HarnessCtx *ctx)
     TEST_ASSERT_EQ(g_Mock.resCreateLinearExternalCalls, prevLinExt + 1u);
     TEST_ASSERT_EQ(g_Mock.lastTopazAlloc.flags & TOPAZGPU_ALLOC_F_PRIMARY, 0u);
     TEST_ASSERT((g_Mock.lastTopazAlloc.flags & TOPAZGPU_ALLOC_F_D3D12) != 0u);
-    TEST_ASSERT_EQ(g_Mock.lastTopazAlloc.reserved[0], 53u); /* PIPE_FORMAT_R8G8B8A8_UNORM */
+    TEST_ASSERT_EQ(g_Mock.lastTopazAlloc.reserved[0], 0xA740D111u); /* A740_D11_ALLOC_TAG_OPTIMAL (UBWC 4.0) */
+    TEST_ASSERT_EQ(g_Mock.lastTopazAlloc.reserved[1], (unsigned)DXGI_FORMAT_R8G8B8A8_UNORM);
     TEST_ASSERT_EQ(g_Mock.lastTopazAlloc.reserved[2], 0u);
     TEST_ASSERT_EQ(g_Mock.lastTopazAlloc.reserved[3], 0x21u); /* RT | SIMULTANEOUS_ACCESS */
     TEST_ASSERT_EQ(g_Mock.makeResidentCalls, prevMakeRes + 1u);
