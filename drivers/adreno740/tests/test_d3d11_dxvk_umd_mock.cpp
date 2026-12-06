@@ -59,12 +59,13 @@ HRESULT APIENTRY tritonGetSupportedVersions(
         D3DWDDM2_0_DDI_SUPPORTED,
         D3DWDDM2_1_DDI_SUPPORTED,
     };
+    const UINT32 kNumVers = (UINT32)(sizeof(kVers) / sizeof(kVers[0]));
     if (!puEntries) return E_INVALIDARG;
     if (!pSupportedDDIInterfaceVersions) {
-        *puEntries = 2u;
+        *puEntries = kNumVers;
         return S_OK;
     }
-    UINT32 n = *puEntries < 2u ? *puEntries : 2u;
+    UINT32 n = *puEntries < kNumVers ? *puEntries : kNumVers;
     for (UINT32 i = 0; i < n; i++)
         pSupportedDDIInterfaceVersions[i] = kVers[i];
     *puEntries = n;
