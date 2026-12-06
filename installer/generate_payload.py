@@ -229,11 +229,22 @@ echo [0/6] Formatting Disk %UFS_DISK% Part {win_part} (WIN11 NTFS) and Part {esp
   echo list volume
 ) > X:\\dp_prep.txt
 diskpart /s X:\\dp_prep.txt >> "%LOG%" 2>&1
+if not exist S:\\ (
+    echo [WARN] FAT32 format of ESP Part {esp_part} failed ^(legacy 256 MiB winesp?^); retrying with FAT16 fallback... >> "%LOG%"
+    (
+      echo select disk %UFS_DISK%
+      echo select partition {esp_part}
+      echo format fs=fat quick label=WINESP
+      echo assign letter=S
+    ) > X:\\dp_esp_fat16.txt
+    diskpart /s X:\\dp_esp_fat16.txt >> "%LOG%" 2>&1
+    ping -n 2 127.0.0.1 >nul
+)
 if exist X:\\Windows\\System32\\WinShengGptFix.exe X:\\Windows\\System32\\WinShengGptFix.exe >> "%LOG%" 2>&1
 if not exist W:\\ goto :no_w
 set "ESP=S:"
 if not exist S:\\ set "ESP=%SRC%"
-echo [OK] W: (WIN11 NTFS) and %ESP% (WINESP FAT32) ready. >> "%LOG%"
+echo [OK] W: (WIN11 NTFS) and %ESP% (WINESP) ready. >> "%LOG%"
 
 echo [1/6] Applying Windows 11 26H2 ARM64 (Index {image_index}) to W:\\...
 if exist "%SRC%\\sources\\install.swm" (
@@ -496,12 +507,25 @@ echo [4/6] Restoring clean Windows 11 UEFI Boot Manager on ESP (Part {esp_part})
 ) > X:\\dp_esp.txt
 diskpart /s X:\\dp_esp.txt >> "%LOG%" 2>&1
 ping -n 2 127.0.0.1 >nul
+if not exist "S:\\" (
+    echo [WARN] FAT32 format of ESP Part {esp_part} failed ^(legacy 256 MiB winesp?^); retrying with FAT16 fallback... >> "%LOG%"
+    (
+      echo select disk %UFS_DISK%
+      echo select partition {esp_part}
+      echo format fs=fat quick label=WINESP
+      echo assign letter=S
+    ) > X:\\dp_esp_fat16.txt
+    diskpart /s X:\\dp_esp_fat16.txt >> "%LOG%" 2>&1
+    ping -n 2 127.0.0.1 >nul
+)
 if exist "S:\\" (
     if exist "%WIN_DRV%\\WinSheng\\esp_backup\\EFI\\Microsoft\\Boot\\BCD" (
         xcopy /E /I /H /Y "%WIN_DRV%\\WinSheng\\esp_backup\\EFI" "S:\\EFI" >> "%LOG%" 2>&1
         echo [OK] Restored S:\\EFI from esp_backup >> "%LOG%"
-    ) else (
+    )
+    if not exist "S:\\EFI\\Microsoft\\Boot\\BCD" (
         bcdboot "%WIN_DRV%\\Windows" /s S: /f UEFI >> "%LOG%" 2>&1
+        echo [OK] Rebuilt S:\\EFI via bcdboot >> "%LOG%"
     )
     bcdedit /store S:\\EFI\\Microsoft\\Boot\\BCD /set {{default}} testsigning on >> "%LOG%" 2>&1
     bcdedit /store S:\\EFI\\Microsoft\\Boot\\BCD /set {{default}} nointegritychecks on >> "%LOG%" 2>&1
