@@ -310,7 +310,7 @@ static void test_video_subobject_and_ddi_state_machine(void) {
     /* HEVC Main10 + VP9 Profile 2 = 2 non-AV1 profiles supporting 10-bit P010 */
     CHECK(p010_profiles == 2u);
 
-    /* Decoder lifecycle when gated off by default must return E_NOTIMPL cleanly */
+    /* Decoder lifecycle when gated off by default must return E_INVALIDARG cleanly */
     D3D11_1DDIARG_CREATEVIDEODECODER cdec;
     memset(&cdec, 0, sizeof(cdec));
     memcpy(&cdec.Desc.Guid, &kA740ProfileHevcVldMain10, sizeof(GUID));
@@ -323,7 +323,7 @@ static void test_video_subobject_and_ddi_state_machine(void) {
     CHECK(dec_mem != NULL);
     D3D11_1DDI_HDECODE hDec = { dec_mem };
     D3D11_1DDI_HRTDECODE hRTDec = { NULL };
-    CHECK(vf.pfnCreateVideoDecoder(hDev, &cdec, hDec, hRTDec) == E_NOTIMPL);
+    CHECK(vf.pfnCreateVideoDecoder(hDev, &cdec, hDec, hRTDec) == E_INVALIDARG);
     vf.pfnDestroyVideoDecoder(hDev, hDec);
     free(dec_mem);
 
