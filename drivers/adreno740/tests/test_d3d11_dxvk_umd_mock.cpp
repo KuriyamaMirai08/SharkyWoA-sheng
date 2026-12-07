@@ -262,55 +262,55 @@ static void test_video_subobject_and_ddi_state_machine(void) {
     printf("[OK] Video DDI tables: 11.1=%zu/%zu, WDDM2.0=%zu/%zu, WDDM2.1=%zu/%zu non-NULL entries verified!\n",
            num_slots, num_slots, num_slots20, num_slots20, num_slots21, num_slots21);
 
-    /* Default D3D11VA decode profile count is 0 (opt-in via
-     * ADRENO_D3D11_VIDEO_ENABLE_IRIS_DECODE=1): SM8550 Iris v3 is a stateful
-     * display-order VPU, whereas D3D11VA is a stateless decode-order DPB API
-     * (feeding Iris display-order output into decode-order ArraySlices causes
-     * B-frame back-and-forth playback jitter). Hardware decode is exposed via
-     * the stateful Media Foundation MFT (WinQcomIrisMft.dll), while DXVK GPU
-     * ID3D11VideoProcessor remains enabled for GPU NV12/P010 -> BGRA8. */
+    /* Default profile count is 6 (H.264 NoFGT/FGT, HEVC Main/Main10, VP9 Profile 0/2;
+     * tile-only DXVA AV1 is opt-in via ADRENO_D3D11_VIDEO_ENABLE_AV1_DXVA=1).
+     * Enumerate all 6 default hardware decode profiles & verify NV12/P010 gating. */
     UINT profile_count = 99;
     vf.pfnGetVideoDecoderProfileCount(hDev, &profile_count);
-    CHECK(profile_count == 0u);
+    CHECK(profile_count == (A740_VIDEO_PROFILE_COUNT - 1u));
 
-    /* Verify format/config/decoder creation are cleanly gated off by default */
-    {
-        GUID g_h264, g_hevc10;
-        memcpy(&g_h264, &kA740ProfileH264VldNoFgt, sizeof(GUID));
-        memcpy(&g_hevc10, &kA740ProfileHevcVldMain10, sizeof(GUID));
-        BOOL sup_nv12 = TRUE, sup_p010 = TRUE;
-        vf.pfnCheckVideoDecoderFormat(hDev, &g_h264, DXGI_FORMAT_NV12, &sup_nv12);
-        vf.pfnCheckVideoDecoderFormat(hDev, &g_hevc10, DXGI_FORMAT_P010, &sup_p010);
-        CHECK(sup_nv12 == FALSE);
-        CHECK(sup_p010 == FALSE);
+    UINT p010_profiles = 0;
+    for (UINT i = 0; i < profile_count; i++) {
+        GUID g;
+        memset(&g, 0, sizeof(g));
+        vf.pfnGetVideoDecoderProfile(hDev, i, &g);
+
+        BOOL sup_nv12 = FALSE, sup_p010 = FALSE, sup_bgra = TRUE;
+        vf.pfnCheckVideoDecoderFormat(hDev, &g, DXGI_FORMAT_NV12, &sup_nv12);
+        vf.pfnCheckVideoDecoderFormat(hDev, &g, DXGI_FORMAT_P010, &sup_p010);
+        vf.pfnCheckVideoDecoderFormat(hDev, &g, DXGI_FORMAT_B8G8R8A8_UNORM, &sup_bgra);
+        CHECK(sup_nv12 == TRUE);
+        CHECK(sup_bgra == FALSE);
+        if (sup_p010)
+            p010_profiles++;
 
         D3D11_1DDI_VIDEO_DECODER_DESC dec_desc;
         memset(&dec_desc, 0, sizeof(dec_desc));
-        dec_desc.Guid = g_h264;
+        dec_desc.Guid = g;
         dec_desc.SampleWidth = 1920u;
         dec_desc.SampleHeight = 1080u;
-        dec_desc.OutputFormat = DXGI_FORMAT_NV12;
-        UINT cfg_cnt = 99u;
-        vf.pfnGetVideoDecoderConfigCount(hDev, &dec_desc, &cfg_cnt);
-        CHECK(cfg_cnt == 0u);
-    }
+        dec_desc.OutputFormat = sup_p010 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
 
-    /* Profile metadata helpers remain intact for opt-in ADRENO_D3D11_VIDEO_ENABLE_IRIS_DECODE=1 */
-    UINT p010_profiles = 0;
-    for (UINT i = 0; i < (A740_VIDEO_PROFILE_COUNT - 1u); i++) {
-        const A740Guid16 *pg = a740_d11_video_profile_at(i);
-        CHECK(pg != NULL);
-        GUID g;
-        memcpy(&g, pg, sizeof(g));
-        CHECK(a740_d11_video_format_supported(&g, DXGI_FORMAT_NV12));
-        CHECK(!a740_d11_video_format_supported(&g, DXGI_FORMAT_B8G8R8A8_UNORM));
-        if (a740_d11_video_format_supported(&g, DXGI_FORMAT_P010))
-            p010_profiles++;
+        UINT cfg_cnt = 0;
+        vf.pfnGetVideoDecoderConfigCount(hDev, &dec_desc, &cfg_cnt);
+        CHECK(cfg_cnt == 1u);
+
+        D3D11_1DDI_VIDEO_DECODER_CONFIG cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        vf.pfnGetVideoDecoderConfig(hDev, &dec_desc, 0u, &cfg);
+        uint32_t codec = 0xFFFFFFFFu;
+        bool allow10 = false;
+        CHECK(a740_d11_video_profile_to_codec(&g, &codec, &allow10));
+        UINT exp_raw = (codec == A740_IRIS_CODEC_VP9 || codec == A740_IRIS_CODEC_AV1) ? 1u : 2u;
+        CHECK(cfg.ConfigBitstreamRaw == exp_raw);
+        CHECK(memcmp(&cfg.guidConfigBitstreamEncryption, &kA740DxvaNoEncrypt, sizeof(GUID)) == 0);
     }
-    /* HEVC Main10 + VP9 Profile 2 = 2 non-AV1 profiles supporting 10-bit P010 */
+    /* HEVC Main10 + VP9 Profile 2 = 2 default profiles supporting 10-bit P010 */
     CHECK(p010_profiles == 2u);
 
-    /* Decoder lifecycle when gated off by default must return E_INVALIDARG cleanly */
+    /* Decoder & OutputView lifecycle:
+     * - Invalid profile/format must return E_INVALIDARG.
+     * - Valid HEVC Main10 P010 returns E_FAIL cleanly on CI VM where \\.\QcomIris is absent. */
     D3D11_1DDIARG_CREATEVIDEODECODER cdec;
     memset(&cdec, 0, sizeof(cdec));
     memcpy(&cdec.Desc.Guid, &kA740ProfileHevcVldMain10, sizeof(GUID));
@@ -323,7 +323,11 @@ static void test_video_subobject_and_ddi_state_machine(void) {
     CHECK(dec_mem != NULL);
     D3D11_1DDI_HDECODE hDec = { dec_mem };
     D3D11_1DDI_HRTDECODE hRTDec = { NULL };
+    cdec.Desc.OutputFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
     CHECK(vf.pfnCreateVideoDecoder(hDev, &cdec, hDec, hRTDec) == E_INVALIDARG);
+    cdec.Desc.OutputFormat = DXGI_FORMAT_P010;
+    HRESULT dec_hr = vf.pfnCreateVideoDecoder(hDev, &cdec, hDec, hRTDec);
+    CHECK(dec_hr == E_FAIL || dec_hr == S_OK);
     vf.pfnDestroyVideoDecoder(hDev, hDec);
     free(dec_mem);
 
