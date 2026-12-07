@@ -1,5 +1,6 @@
 # WinShengInit.ps1 - Unattended First-Logon Driver & Telemetry Finalizer
 # Xiaomi Pad 6S Pro 12.4 (sheng, Qualcomm SM8550, Windows 11 26H2 ARM64)
+param([switch]$NoReboot)
 $ErrorActionPreference = 'Continue'
 $LogDir = 'C:\WinSheng\logs'
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
@@ -137,7 +138,7 @@ Write-Ckpt "STEP5C_WCN7850_PM"
 $wcnPmScript = 'C:\WinSheng\FixWcn7850PciePm.ps1'
 if (Test-Path $wcnPmScript) {
     Write-Host "[WIFI] Hardening WCN7850 PCIe/NDIS power management ($wcnPmScript)..."
-    & $wcnPmScript
+    & $wcnPmScript -NoReboot
     Write-Host "[WIFI] WCN7850 PCIe/NDIS power management hardened (exit=$LASTEXITCODE)."
 } else {
     Write-Host "[WARN] FixWcn7850PciePm.ps1 not found at $wcnPmScript"
@@ -227,10 +228,18 @@ if (Test-Path 'C:\WinSheng\winsheng_e2e_stress.flag') {
     Remove-Item 'C:\WinSheng\winsheng_e2e_stress.flag' -Force -ErrorAction SilentlyContinue
     $runStress = $true
 }
+# Clear any RunOnce entries before rebooting so update-drivers can never loop
+Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce' -Name '!WinShengDriverUpdate','WinShengDriverUpdate','!WinShengTelemetry' -ErrorAction SilentlyContinue
+
 if ($runStress) {
     if (Test-Path 'C:\WinSheng\WinShengStress.ps1') {
         & 'C:\WinSheng\WinShengStress.ps1' -SoakSeconds 120 -RebootWhenDone
     } else {
-        shutdown /r /t 3 /f
+        Write-Ckpt "STEP10_REBOOT_STRESS"
+        & shutdown /r /t 3 /f | Out-Null
     }
+} elseif (-not $NoReboot) {
+    Write-Ckpt "STEP10_REBOOT"
+    Write-Host "[REBOOT] Rebooting device in 5s so WCN7850 Wi-Fi PCIe/DMA, USB3, and driver settings take effect..."
+    & shutdown /r /t 5 /f /c 'WinSheng: Applying Wi-Fi PCIe/DMA, USB3, and driver settings' | Out-Null
 }

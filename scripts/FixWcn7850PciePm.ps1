@@ -39,7 +39,7 @@
 #      or WLAN-AutoConfig) calls 0x140075468(NULL) -> ldr x0, [x0, #0x10] -> BSOD 0x1000007E
 #      (0xC0000005). Setting EnableSecondaryStation=0 cleanly disables the Secondary STA port
 #      without affecting primary Wi-Fi 7 (802.11be) or Bluetooth.
-param([switch]$AsSystem)
+param([switch]$AsSystem, [switch]$NoReboot)
 
 $ErrorActionPreference = 'Continue'
 $logPath = 'C:\Users\Public\wcn7850_pm_fix.log'
@@ -96,7 +96,12 @@ if (-not $AsSystem) {
             Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
         }
         if ($delegatedOk) {
-            Log '[INFO] Reboot Windows for updated WCN7850 DMA & power settings to take effect.'
+            if (-not $NoReboot) {
+                Log '[INFO] Rebooting Windows in 5s so updated WCN7850 DMA & power settings take effect...'
+                & shutdown /r /t 5 /f /c 'WinSheng: Applying WCN7850 Wi-Fi PCIe/DMA settings' | Out-Null
+            } else {
+                Log '[INFO] Reboot deferred to caller (-NoReboot).'
+            }
             return
         }
     }
@@ -239,3 +244,7 @@ if ($selfPath -and (Test-Path 'C:\WinSheng') -and ($selfPath -ne $installedPath)
 }
 
 Log '=== FixWcn7850PciePm DONE ==='
+if ((-not $AsSystem) -and (-not $NoReboot)) {
+    Log '[INFO] Rebooting Windows in 5s so updated WCN7850 DMA & power settings take effect...'
+    & shutdown /r /t 5 /f /c 'WinSheng: Applying WCN7850 Wi-Fi PCIe/DMA settings' | Out-Null
+}
